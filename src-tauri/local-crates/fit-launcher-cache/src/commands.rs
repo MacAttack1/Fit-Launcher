@@ -225,8 +225,10 @@ async fn cache_image_async(
     }
 
     let write_result = async {
-        let mut file = tokio::fs::OpenOptions::new()
-            .share_mode(0)
+        let mut opts = tokio::fs::OpenOptions::new();
+        #[cfg(windows)]
+        opts.share_mode(0);
+        let mut file = opts
             .create(true)
             .write(true)
             .truncate(true)

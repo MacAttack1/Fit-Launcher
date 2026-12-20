@@ -2,6 +2,9 @@
 pub mod controller_client;
 #[cfg(windows)]
 pub mod controller_manager;
+#[cfg(not(windows))]
+#[path = "controller_manager_stub.rs"]
+pub mod controller_manager;
 pub mod emitter;
 pub mod extraction;
 

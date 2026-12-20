@@ -91,8 +91,10 @@ impl LibrqbitSession {
                     if let Some(parent) = torrent_path.parent() {
                         _ = tokio::fs::create_dir_all(parent).await;
                     }
-                    if let Ok(mut file) = tokio::fs::OpenOptions::new()
-                        .share_mode(0) // exclusive open
+                    let mut opts = tokio::fs::OpenOptions::new();
+                    #[cfg(windows)]
+                    opts.share_mode(0); // exclusive open
+                    if let Ok(mut file) = opts
                         .create(true)
                         .write(true)
                         .truncate(true)

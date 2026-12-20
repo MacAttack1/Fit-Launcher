@@ -1,9 +1,15 @@
+#![cfg_attr(not(windows), allow(unused_imports))]
+
 use directories::BaseDirs;
 use specta::specta;
 use std::path::PathBuf;
 use std::time::Duration;
 use tracing::{error, info};
 
+#[cfg(not(windows))]
+use fit_launcher_ipc::{ExclusionAction, ExclusionCleanupPolicy};
+
+#[cfg(windows)]
 use crate::{
     controller_client::{ControllerCommand, ControllerEvent},
     controller_manager::ControllerManager,
@@ -72,6 +78,7 @@ pub fn start_executable(path: String) -> Result<(), String> {
     Err("Launching games from the Library is currently supported on Windows.".into())
 }
 
+#[cfg(windows)]
 #[tauri::command]
 #[specta]
 pub async fn folder_exclusion(action: ExclusionAction) -> Result<(), String> {
@@ -182,6 +189,7 @@ pub async fn folder_exclusion(action: ExclusionAction) -> Result<(), String> {
     }
 }
 
+#[cfg(windows)]
 #[tauri::command]
 #[specta]
 pub async fn folder_exclusion_cleanup(policy: ExclusionCleanupPolicy) -> Result<(), String> {
@@ -282,4 +290,22 @@ pub async fn folder_exclusion_cleanup(policy: ExclusionCleanupPolicy) -> Result<
             }
         }
     }
+}
+
+// Windows Defender folder exclusions don't exist on Linux/SteamOS; keep the
+// commands registered so the frontend bindings stay identical.
+#[cfg(not(windows))]
+#[tauri::command]
+#[specta]
+pub async fn folder_exclusion(action: ExclusionAction) -> Result<(), String> {
+    let _ = action;
+    Err("Folder exclusions are only available on Windows".into())
+}
+
+#[cfg(not(windows))]
+#[tauri::command]
+#[specta]
+pub async fn folder_exclusion_cleanup(policy: ExclusionCleanupPolicy) -> Result<(), String> {
+    let _ = policy;
+    Err("Folder exclusions are only available on Windows".into())
 }
