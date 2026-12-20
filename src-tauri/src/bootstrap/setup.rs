@@ -384,8 +384,16 @@ pub async fn start_app() -> anyhow::Result<()> {
                 // Flush pending debounced writes so a quick tray-quit doesn't drop the queue.
                 if let Some(manager) = app_handle.try_state::<Arc<DownloadManager>>() {
                     let manager = manager.inner().clone();
-                    if let Err(e) = tauri::async_runtime::block_on(manager.save_now()) {
-                        error!("Final save_now failed during shutdown: {:?}", e);
+                    // The main thread may already be inside the tokio runtime here
+                    // (seen on Linux), where block_on panics. Block on a fresh thread.
+                    let saved = std::thread::spawn(move || {
+                        tauri::async_runtime::block_on(manager.save_now())
+                    })
+                    .join();
+                    match saved {
+                        Ok(Err(e)) => error!("Final save_now failed during shutdown: {:?}", e),
+                        Err(_) => error!("Final save_now panicked during shutdown"),
+                        Ok(Ok(_)) => {}
                     }
                 }
 
