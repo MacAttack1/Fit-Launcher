@@ -11,5 +11,8 @@
     and automatic Steam library import.</p>
   </description>
   <url type="homepage">https://github.com/MacAttack1/Fit-Launcher</url>
+  <categories>
+    <category>Game</category>
+  </categories>
   <content_rating type="oars-1.1"/>
 </component>

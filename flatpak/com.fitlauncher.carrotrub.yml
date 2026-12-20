@@ -42,7 +42,9 @@ modules:
       - if [ -d deb-extract/usr/lib ]; then cp -r deb-extract/usr/lib/. /app/lib/; fi
       - |
         desktop=$(find deb-extract -path '*/share/applications/*.desktop' | head -1)
-        sed -e 's/^Icon=.*/Icon=com.fitlauncher.carrotrub/' -e 's/^Exec=.*/Exec=fit-launcher/' "$desktop" > com.fitlauncher.carrotrub.desktop
+        sed -e 's/^Icon=.*/Icon=com.fitlauncher.carrotrub/' -e 's/^Exec=.*/Exec=fit-launcher/' -e '/^Categories=/d' "$desktop" > com.fitlauncher.carrotrub.desktop
+        echo 'Categories=Game;' >> com.fitlauncher.carrotrub.desktop
+        cat com.fitlauncher.carrotrub.desktop
         install -Dm644 com.fitlauncher.carrotrub.desktop /app/share/applications/com.fitlauncher.carrotrub.desktop
       - |
         find deb-extract -path '*/icons/hicolor/*/apps/*.png' | while read -r png; do
