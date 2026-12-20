@@ -41,14 +41,6 @@ fn entry_for(provider: DebridProvider) -> Result<Entry, CredentialError> {
         .map_err(|e| CredentialError::KeyringError(e.to_string()))
 }
 
-/// The OS keyring isn't there at all (vs. just not having this key).
-fn keyring_unavailable(e: &keyring::Error) -> bool {
-    matches!(
-        e,
-        keyring::Error::PlatformFailure(_) | keyring::Error::NoStorageAccess(_)
-    )
-}
-
 #[cfg(not(windows))]
 mod file_store {
     //! Fallback when no secret service is available. Stored as JSON in the
@@ -109,32 +101,48 @@ mod file_store {
     }
 }
 
+// On Linux *any* keyring failure falls back to the private file: depending on
+// the desktop, the error can come from opening the keyring, from the write, or
+// from the read (SteamOS: "DBus error: ...ServiceUnknown" when KDE Wallet's
+// secret service isn't running), so no single error type covers it.
+
 pub fn store(provider: DebridProvider, api_key: &str) -> Result<(), CredentialError> {
-    match entry_for(provider)?.set_password(api_key) {
+    let keyring_result = entry_for(provider).and_then(|e| {
+        e.set_password(api_key)
+            .map_err(|e| CredentialError::KeyringError(e.to_string()))
+    });
+    match keyring_result {
         Ok(()) => {
+            #[cfg(not(windows))]
+            let _ = file_store::remove(&key_name(provider));
             info!("Stored API key for {:?}", provider);
             Ok(())
         }
         #[cfg(not(windows))]
-        Err(e) if keyring_unavailable(&e) => {
-            tracing::warn!("Keyring unavailable ({e}); storing {:?} key in private file", provider);
-            file_store::set(&key_name(provider), api_key)
-                .map_err(|io| CredentialError::KeyringError(format!("{e}; file fallback failed: {io}")))
+        Err(e) => {
+            tracing::warn!("Keyring unavailable ({e:?}); storing {:?} key in private file", provider);
+            file_store::set(&key_name(provider), api_key).map_err(|io| {
+                CredentialError::KeyringError(format!("{e:?}; file fallback failed: {io}"))
+            })
         }
-        Err(e) => Err(CredentialError::KeyringError(e.to_string())),
+        #[cfg(windows)]
+        Err(e) => Err(e),
     }
 }
 
 pub fn get(provider: DebridProvider) -> Result<String, CredentialError> {
-    match entry_for(provider)?.get_password() {
+    let keyring_result = entry_for(provider).and_then(|e| {
+        e.get_password().map_err(|e| match e {
+            keyring::Error::NoEntry => CredentialError::NotFound,
+            e => CredentialError::KeyringError(e.to_string()),
+        })
+    });
+    match keyring_result {
         Ok(v) => Ok(v),
         #[cfg(not(windows))]
-        Err(e) if matches!(e, keyring::Error::NoEntry) || keyring_unavailable(&e) => {
-            // nothing saved in either place reads as "not found" for the UI
-            file_store::get(&key_name(provider)).ok_or(CredentialError::NotFound)
-        }
-        Err(keyring::Error::NoEntry) => Err(CredentialError::NotFound),
-        Err(e) => Err(CredentialError::KeyringError(e.to_string())),
+        Err(_) => file_store::get(&key_name(provider)).ok_or(CredentialError::NotFound),
+        #[cfg(windows)]
+        Err(e) => Err(e),
     }
 }
 
@@ -143,17 +151,22 @@ pub fn exists(provider: DebridProvider) -> bool {
 }
 
 pub fn remove(provider: DebridProvider) -> Result<(), CredentialError> {
-    let keyring_result = entry_for(provider)?.delete_credential();
+    let keyring_result = entry_for(provider).and_then(|e| {
+        e.delete_credential().map_err(|e| match e {
+            keyring::Error::NoEntry => CredentialError::NotFound,
+            e => CredentialError::KeyringError(e.to_string()),
+        })
+    });
     #[cfg(not(windows))]
-    let removed_file = file_store::remove(&key_name(provider)).unwrap_or(false);
+    {
+        // Gone from the file store and/or keyring; a broken keyring holds nothing.
+        let _ = file_store::remove(&key_name(provider));
+        let _ = keyring_result;
+    }
     #[cfg(windows)]
-    let removed_file = false;
-
     match keyring_result {
-        Ok(()) => {}
-        Err(keyring::Error::NoEntry) if removed_file => {}
-        Err(e) if keyring_unavailable(&e) && removed_file => {}
-        Err(e) => return Err(CredentialError::KeyringError(e.to_string())),
+        Ok(()) | Err(CredentialError::NotFound) => {}
+        Err(e) => return Err(e),
     }
     info!("Removed API key for {:?}", provider);
     Ok(())

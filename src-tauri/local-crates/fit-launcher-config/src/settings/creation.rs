@@ -33,12 +33,8 @@ impl Default for InstallationSettings {
     }
 }
 
-/// Site scraped when the user hasn't set their own.
+/// The site games are scraped from.
 pub const DEFAULT_SOURCE_SITE_URL: &str = "https://fitgirl-repacks.site";
-
-fn default_source_site_url() -> String {
-    DEFAULT_SOURCE_SITE_URL.to_string()
-}
 
 #[derive(Debug, Serialize, Deserialize, Type)]
 pub struct GamehubSettings {
@@ -46,9 +42,6 @@ pub struct GamehubSettings {
     pub auto_get_colors_popular_games: bool,
     pub close_to_tray: bool,
     pub game_page_allow_comments: bool,
-    /// Base URL of the site to scrape games from (e.g. "https://fitgirl-repacks.site").
-    #[serde(default = "default_source_site_url")]
-    pub source_site_url: String,
 }
 
 impl Default for GamehubSettings {
@@ -58,7 +51,6 @@ impl Default for GamehubSettings {
             auto_get_colors_popular_games: false,
             close_to_tray: true,
             game_page_allow_comments: false,
-            source_site_url: default_source_site_url(),
         }
     }
 }

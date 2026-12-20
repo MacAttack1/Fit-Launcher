@@ -2,6 +2,7 @@
 //!
 //! Provides game data scraping, caching, and search functionality.
 
+pub mod az_list;
 pub mod captcha;
 pub mod commands;
 pub mod db;

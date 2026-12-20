@@ -25,6 +25,8 @@ finish-args:
   # Keep WebKit's DMA-BUF renderer and compositing ON: with either disabled,
   # the runtime's WebKit stops painting elements until they're hovered
   # (confirmed on a Legion Go S running SteamOS).
+  - --env=WEBKIT_DISABLE_DMABUF_RENDERER=0
+  - --env=WEBKIT_DISABLE_COMPOSITING_MODE=0
   - --env=GDK_BACKEND=x11
 modules:
   - name: fit-launcher

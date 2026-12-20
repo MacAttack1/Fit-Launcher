@@ -168,7 +168,7 @@ pub async fn rebuild_search_index(app: AppHandle) -> Result<(), ScrapingError> {
 /// Progress for the Discover page's "Rebuild index" button.
 #[derive(Clone, serde::Serialize, specta::Type)]
 pub struct CatalogRebuildProgress {
-    /// "sitemaps" | "games" | "featured" | "index" | "done"
+    /// "waiting" | "list" | "games" | "featured" | "index" | "done"
     pub stage: String,
     pub games: u32,
     pub message: String,
@@ -203,10 +203,23 @@ pub async fn rebuild_full_catalog(app: AppHandle) -> Result<u32, ScrapingError> 
         }
     };
 
-    emit_rebuild(&app, "sitemaps", 0, "Reading the site's game list...");
-    if let Err(e) = crate::sitemap::download_all_sitemaps(&app).await {
-        // Not fatal: the REST pass below is what fills in details.
-        tracing::warn!("Sitemap sync during rebuild failed: {e:?}");
+    emit_rebuild(&app, "list", 0, "Reading the A-Z repack list...");
+    let list_app = app.clone();
+    let listed = crate::az_list::download_az_list(&app, move |page, count| {
+        emit_rebuild(
+            &list_app,
+            "list",
+            count,
+            format!("Reading the A-Z repack list... page {page}, {count} repacks"),
+        );
+    })
+    .await;
+    if let Err(e) = listed {
+        // Not fatal: fall back to the sitemaps, then the REST pass fills details.
+        tracing::warn!("A-Z list during rebuild failed: {e:?}; using sitemaps");
+        if let Err(e) = crate::sitemap::download_all_sitemaps(&app).await {
+            tracing::warn!("Sitemap sync during rebuild failed: {e:?}");
+        }
     }
 
     emit_rebuild(&app, "games", 0, "Downloading game details...");

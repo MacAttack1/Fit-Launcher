@@ -8,7 +8,7 @@ use fit_launcher_download_manager::aria2::Aria2WsClient;
 use fit_launcher_download_manager::manager::DownloadManager;
 use fit_launcher_scraping::{
     discovery::refresh_discovery_games, errors::ScrapingError, rebuild_search_index,
-    scraping::run_all_scrapers, sitemap::download_all_sitemaps,
+    az_list::sync_game_list, scraping::run_all_scrapers,
 };
 use fit_launcher_torrent::{LibrqbitSession, functions::TorrentSession};
 use fit_launcher_ui_automation::api::InstallationManager;
@@ -264,8 +264,8 @@ pub async fn start_app() -> anyhow::Result<()> {
                         let catalog_guard = fit_launcher_scraping::CATALOG_LOCK.lock().await;
 
                         report_catalog_progress(&app_for_scrapers, CatalogStartupPhase::SyncingSitemaps, None);
-                        info!("Phase 1: Syncing sitemap data...");
-                        let sitemap_error = download_all_sitemaps(&app_for_scrapers).await.err();
+                        info!("Phase 1: Syncing the A-Z repack list...");
+                        let sitemap_error = sync_game_list(&app_for_scrapers).await.err();
                         if let Some(error) = &sitemap_error {
                             error!("Sitemap sync failed: {error:#?}");
                         }
