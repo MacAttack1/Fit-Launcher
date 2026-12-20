@@ -16,6 +16,16 @@ pub use crate::utils::*;
 
 #[tokio::main]
 async fn main() {
+    // Inside the Flatpak, WebKit must keep DMA-BUF rendering and compositing on:
+    // with either disabled, UI elements only paint while hovered (seen on a
+    // Legion Go S). Force them on so a stale `flatpak override` can't break it.
+    if std::env::var_os("FLATPAK_ID").is_some() {
+        // SAFETY: first thing in main, before any WebKit/GTK threads exist.
+        unsafe {
+            std::env::set_var("WEBKIT_DISABLE_DMABUF_RENDERER", "0");
+            std::env::set_var("WEBKIT_DISABLE_COMPOSITING_MODE", "0");
+        }
+    }
     init_logging();
 
     warn!("Starting application (bootstrap)");

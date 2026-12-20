@@ -38,6 +38,9 @@ pub fn open_connection(app: &AppHandle) -> Result<Connection, ScrapingError> {
     }
 
     let conn = Connection::open(&db_path)?;
+    // Catalog writes can take a while on slow storage (SD cards); wait for
+    // another writer instead of failing with "database is locked".
+    conn.busy_timeout(std::time::Duration::from_secs(30))?;
     initialize_tables(&conn)?;
 
     Ok(conn)

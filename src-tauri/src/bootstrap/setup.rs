@@ -260,6 +260,8 @@ pub async fn start_app() -> anyhow::Result<()> {
 
                     local.block_on(&rt, async move {
                         let start = Instant::now();
+                        // "Rebuild index" waits on this instead of writing alongside us.
+                        let catalog_guard = fit_launcher_scraping::CATALOG_LOCK.lock().await;
 
                         report_catalog_progress(&app_for_scrapers, CatalogStartupPhase::SyncingSitemaps, None);
                         info!("Phase 1: Syncing sitemap data...");
@@ -299,6 +301,8 @@ pub async fn start_app() -> anyhow::Result<()> {
                                 let _ = main.emit("search-index-ready", ());
                             }
                         }
+
+                        drop(catalog_guard);
 
                         // Show main window
                         if let Some(splash) = app_for_scrapers.get_window("splashscreen") {

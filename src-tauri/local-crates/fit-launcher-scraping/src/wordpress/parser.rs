@@ -287,5 +287,41 @@ pub(crate) fn parse_game_from_wp(post: WpPost) -> Option<Game> {
 
     game_details.href = post.link;
 
+    // Older posts have no <h3><strong> title in the body; fall back to the
+    // post's WordPress title instead of saving the game with an empty name.
+    if game_details.title.trim().is_empty() {
+        game_details.title = Html::parse_fragment(&post.title.rendered)
+            .root_element()
+            .text()
+            .collect::<String>()
+            .trim()
+            .to_string();
+    }
+    if game_details.title.trim().is_empty() || game_details.href.is_empty() {
+        return None;
+    }
+
     Some(game_details)
+}
+
+#[cfg(test)]
+mod wp_title_tests {
+    use super::*;
+
+    fn post(content: &str, title: &str) -> WpPost {
+        serde_json::from_value(serde_json::json!({
+            "id": 1, "slug": "x", "link": "https://site/x/",
+            "title": {"rendered": title}, "content": {"rendered": content}
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn falls_back_to_wordpress_title() {
+        let g = parse_game_from_wp(post("<h3>Old Game</h3><p>x</p>", "Old Game &#8211; v1.0")).unwrap();
+        assert_eq!(g.title, "Old Game – v1.0");
+        let g = parse_game_from_wp(post("<h3><strong>New Game</strong></h3>", "ignored")).unwrap();
+        assert_eq!(g.title, "New Game");
+        assert!(parse_game_from_wp(post("<p>nothing</p>", "")).is_none());
+    }
 }

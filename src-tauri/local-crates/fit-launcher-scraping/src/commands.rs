@@ -194,6 +194,15 @@ fn emit_rebuild(app: &AppHandle, stage: &str, games: usize, message: impl Into<S
 pub async fn rebuild_full_catalog(app: AppHandle) -> Result<u32, ScrapingError> {
     use crate::wordpress::WpGameFetcher;
 
+    // Wait for the startup sync (or another rebuild) to finish first.
+    let _catalog = match crate::CATALOG_LOCK.try_lock() {
+        Ok(guard) => guard,
+        Err(_) => {
+            emit_rebuild(&app, "waiting", 0, "Waiting for the startup sync to finish...");
+            crate::CATALOG_LOCK.lock().await
+        }
+    };
+
     emit_rebuild(&app, "sitemaps", 0, "Reading the site's game list...");
     if let Err(e) = crate::sitemap::download_all_sitemaps(&app).await {
         // Not fatal: the REST pass below is what fills in details.

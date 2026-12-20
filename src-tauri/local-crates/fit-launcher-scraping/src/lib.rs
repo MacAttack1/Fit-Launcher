@@ -21,3 +21,8 @@ pub use commands::*;
 pub use db::{SearchIndexEntry, hash_url};
 pub use errors::ScrapingError;
 pub use structs::Game;
+
+/// Held by anything that rewrites the catalog (startup sync, "Rebuild index"),
+/// so they run one after another instead of fighting over the database.
+pub static CATALOG_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
