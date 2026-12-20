@@ -1,5 +1,8 @@
 import { createSignal, For, Suspense, createResource, lazy, createMemo, createEffect, Show, onMount, onCleanup } from 'solid-js';
-import type { Game, CatalogRebuildProgress } from '../../bindings';
+import type { Game } from '../../bindings';
+
+/** Payload of the backend's "catalog-rebuild-progress" event. */
+type CatalogRebuildProgress = { stage: string; games: number; message: string };
 import { commands } from '../../bindings';
 import { RefreshCw, Sparkles, LayoutGrid, ChevronDown } from 'lucide-solid';
 import { useToast } from 'solid-notifications';

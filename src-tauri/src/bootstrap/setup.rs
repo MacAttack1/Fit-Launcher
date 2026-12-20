@@ -1,6 +1,7 @@
 use crate::bootstrap::hooks::shutdown_hook;
 use crate::game_info::*;
 use crate::image_colors::*;
+use crate::self_update::*;
 use crate::utils::*;
 use fit_launcher_cache::CacheManager;
 use fit_launcher_download_manager::aria2::Aria2WsClient;

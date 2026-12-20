@@ -29,7 +29,7 @@ jobs:
         run: |
           VERSION=$(jq -r .version src-tauri/tauri.conf.json)
           TAG="v${VERSION}-build.${{ github.run_number }}"
-          gh release create "$TAG" --target "$GITHUB_SHA" \
+          gh release create "$TAG" --target "$GITHUB_SHA" --draft \
             --title "Fit Launcher v${VERSION} (build ${{ github.run_number }})" \
             --notes "Fit-Launcher fork with Deepbrid support and a configurable source site.
 
@@ -41,6 +41,9 @@ jobs:
   build-windows:
     needs: create-release
     runs-on: windows-latest
+    env:
+      # in-app updater compares this with the release tag's build number
+      FITLAUNCHER_BUILD: ${{ github.run_number }}
     steps:
       - uses: actions/checkout@v4
 
@@ -99,6 +102,8 @@ jobs:
     # Binary is built here and runs inside the GNOME 51 Flatpak runtime,
     # which supplies WebKit/GTK/Mesa that match SteamOS (unlike an AppImage).
     runs-on: ubuntu-22.04
+    env:
+      FITLAUNCHER_BUILD: ${{ github.run_number }}
     steps:
       - uses: actions/checkout@v4
 
@@ -168,3 +173,14 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: gh release upload "${{ needs.create-release.outputs.tag }}" Fit-Launcher.flatpak --clobber
+
+  # Publish only once every installer is uploaded, so the in-app updater
+  # never sees a "latest" release that's missing its files.
+  publish:
+    needs: [create-release, build-windows, build-steamos]
+    runs-on: ubuntu-latest
+    steps:
+      - env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: gh release edit "${{ needs.create-release.outputs.tag }}" -R "$GITHUB_REPOSITORY" --draft=false --latest
+

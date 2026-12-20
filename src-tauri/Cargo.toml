@@ -34,6 +34,7 @@ inherits = 'release'
 [dependencies]
 # Tauri plugins
 tauri = { workspace = true, features = ["tray-icon"] }
+sha2 = { workspace = true }
 tauri-plugin-dialog = "2.4.2"
 tauri-plugin-shell = { workspace = true }
 tauri-plugin-fs = "2.5.0"

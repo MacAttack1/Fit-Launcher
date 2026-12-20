@@ -7,7 +7,8 @@ import '@fontsource/bai-jamjuree'
 
 import './App.css';
 
-import { check } from '@tauri-apps/plugin-updater';
+import { open as openUrl } from '@tauri-apps/plugin-shell';
+import { commands } from './bindings';
 import { confirm, message } from '@tauri-apps/plugin-dialog';
 import { ThemeManagerApi } from './api/theme/api';
 import { Toaster, ToastProvider } from 'solid-notifications';
@@ -89,12 +90,12 @@ function App(props: { children: number | boolean | Node | JSX.ArrayElement | (st
 
     if (!latestVer) {
       createChangelogPopup({
-        fetchChangelog: () => fetchLatestGithubRelease('CarrotRub', 'Fit-Launcher'),
+        fetchChangelog: () => fetchLatestGithubRelease('MacAttack1', 'Fit-Launcher'),
         onClose: () => localStorage.setItem("version", updatedVer),
       });
     } else if (lt(latestVer, updatedVer)) {
       createChangelogPopup({
-        fetchChangelog: () => fetchLatestGithubRelease('CarrotRub', 'Fit-Launcher'),
+        fetchChangelog: () => fetchLatestGithubRelease('MacAttack1', 'Fit-Launcher'),
         onClose: () => localStorage.setItem("version", updatedVer),
       });
     }
@@ -102,47 +103,42 @@ function App(props: { children: number | boolean | Node | JSX.ArrayElement | (st
 
   async function handleCheckUpdate() {
     try {
-      const update = await check();
+      const res = await commands.appCheckUpdate();
+      if (res.status === "error") {
+        console.warn("Update check failed:", res.error);
+        return;
+      }
+      const update = res.data;
+      if (!update) {
+        console.log("No updates");
+        return;
+      }
 
-
-      if (update) {
-        console.log(
-          `Found update ${update.version} from ${update.date} with notes: ${update.body}`
+      if (!update.can_install) {
+        const open = await confirm(
+          `Build ${update.latest_build} is available (you have build ${update.current_build}). Open the release page?`,
+          { title: "Fit Launcher update", kind: "info" }
         );
-        const confirmUpdate = await confirm(
-          `Update "${update.version}" was found. Do you want to download it?`,
-          { title: 'FitLauncher', kind: 'info' }
-        );
+        if (open) await openUrl(update.release_url);
+        return;
+      }
 
-        if (confirmUpdate) {
-          let downloaded = 0;
-          let contentLength = 0;
+      const confirmUpdate = await confirm(
+        `Build ${update.latest_build} is available (you have build ${update.current_build}).\n\nInstall it now? Fit Launcher will restart.`,
+        { title: "Fit Launcher update", kind: "info" }
+      );
+      if (!confirmUpdate) return;
 
-          await update.downloadAndInstall((event) => {
-            switch (event.event) {
-              case 'Started':
-                contentLength = event.data.contentLength || 0;
-                console.log(`Started downloading ${event.data.contentLength} bytes`);
-                break;
-              case 'Progress':
-                downloaded += event.data.chunkLength;
-                console.log(`Downloaded ${downloaded} of ${contentLength}`);
-                break;
-              case 'Finished':
-                console.log('Download finished');
-                break;
-            }
-          });
-
-          await message('Update has been installed correctly! Please close and re-open the app.');
-        }
-      } else {
-        console.log("NO updates")
+      const installed = await commands.appInstallUpdate();
+      // On success the app exits and restarts, so we only get here on error.
+      if (installed.status === "error") {
+        await message(`Update failed: ${installed.error}`, { title: "Fit Launcher update", kind: "error" });
       }
     } catch (err) {
-      console.error('Update check failed:', err);
+      console.error("Update check failed:", err);
     }
   }
+
 
   const sidebarRoutes = [
     { path: '/', component: lazy(() => import('./pages/Gamehub-01/Gamehub')) },

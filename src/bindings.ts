@@ -21,6 +21,28 @@ async addGameToCollection(collectionName: string, game: Game) : Promise<Result<n
     else return { error: e  as any, status: "error" };
 }
 },
+/**
+ * Returns update details if a newer build is published, otherwise None.
+ */
+async appCheckUpdate() : Promise<Result<AppUpdateInfo | null, string>> {
+    try {
+    return { data: await TAURI_INVOKE("app_check_update"), status: "ok" };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { error: e  as any, status: "error" };
+}
+},
+/**
+ * Download, verify and install the latest build, then restart the app.
+ */
+async appInstallUpdate() : Promise<Result<null, string>> {
+    try {
+    return { data: await TAURI_INVOKE("app_install_update"), status: "ok" };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { error: e  as any, status: "error" };
+}
+},
 async aria2GlobalStat() : Promise<Result<GlobalStat, Aria2Error>> {
     try {
     return { data: await TAURI_INVOKE("aria2_global_stat"), status: "ok" };
@@ -779,6 +801,12 @@ async updateDownloadedGameExecutableInfo(gameTitle: string, executableInfo: Exec
 
 export type AggregatedStatus = { total_length: number; completed_length: number; download_speed: number; upload_speed: number; per_file: Partial<{ [key in string]: FileStatus }>; state: DownloadState; progress_percentage: number }
 export type AnswerComment = { id: number; text_template: string | null; data_create: string | null; user: User | null; raiting: Rating | null; attaches?: Attach[] | null; attaches_icons?: number[] | null; attaches_text: string | null; sort: number | null; edited: boolean | null; fixed: boolean | null; comment_type: number | null; answer_comment_root_id: number | null }
+export type AppUpdateInfo = { current_build: number; latest_build: number; tag: string; notes: string; 
+/**
+ * False when there's no installable asset for this platform/packaging
+ * (e.g. a plain Linux binary): the UI should just link to the release.
+ */
+can_install: boolean; release_url: string }
 export type Aria2ConnState = "idle" | "connected" | "reconnecting" | "disconnected"
 export type Aria2Error = "NotConfigured" | { InitializationFailed: string } | { RPCError: string } | { Timeout: string } | "StaleConnection"
 export type Aria2StatusEvent = { state: Aria2ConnState; message: string | null }

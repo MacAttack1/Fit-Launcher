@@ -16,6 +16,10 @@ finish-args:
   # (~/.local/share/Steam, ~/.steam) all live under home.
   - --filesystem=home
   - --talk-name=org.freedesktop.Notifications
+  # Debrid API keys go in the system keyring (KDE Wallet / GNOME Keyring)
+  - --talk-name=org.freedesktop.secrets
+  # In-app updates reinstall the downloaded .flatpak with the host's flatpak
+  - --talk-name=org.freedesktop.Flatpak
   - --talk-name=org.kde.StatusNotifierWatcher
   - --filesystem=xdg-run/tray-icon:create
   # Keep WebKit's DMA-BUF renderer and compositing ON: with either disabled,

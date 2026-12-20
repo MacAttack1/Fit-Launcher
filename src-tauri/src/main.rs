@@ -5,6 +5,7 @@ pub mod utils;
 pub mod bootstrap;
 pub(crate) mod game_info;
 pub(crate) mod image_colors;
+pub(crate) mod self_update;
 
 use crate::bootstrap::{init_logging, start_app};
 use tracing::warn;
