@@ -18,10 +18,9 @@ finish-args:
   - --talk-name=org.freedesktop.Notifications
   - --talk-name=org.kde.StatusNotifierWatcher
   - --filesystem=xdg-run/tray-icon:create
-  # WebKit's DMA-BUF renderer is what crashes on some handheld GPU stacks.
-  - --env=WEBKIT_DISABLE_DMABUF_RENDERER=1
-  # With DMA-BUF off, accelerated compositing makes the UI flash in/out.
-  - --env=WEBKIT_DISABLE_COMPOSITING_MODE=1
+  # Keep WebKit's DMA-BUF renderer and compositing ON: with either disabled,
+  # the runtime's WebKit stops painting elements until they're hovered
+  # (confirmed on a Legion Go S running SteamOS).
   - --env=GDK_BACKEND=x11
 modules:
   - name: fit-launcher
