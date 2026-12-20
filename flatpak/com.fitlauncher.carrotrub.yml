@@ -31,17 +31,22 @@ modules:
       - mkdir deb-extract
       - ar -x fit-launcher.deb --output deb-extract
       - tar -C deb-extract -xf deb-extract/data.tar.*
-      - install -Dm755 deb-extract/usr/bin/fit-launcher /app/bin/fit-launcher
+      - find deb-extract -type f | grep -v '/share/doc/' | head -50
+      # Main binary is whatever executable in usr/bin isn't the aria2c sidecar.
+      - |
+        bin=$(find deb-extract -path '*/usr/bin/*' -type f ! -name aria2c | head -1)
+        echo "main binary: $bin"
+        install -Dm755 "$bin" /app/bin/fit-launcher
       # bundled static aria2c sidecar (the app looks next to its own binary)
-      - install -Dm755 deb-extract/usr/bin/aria2c /app/bin/aria2c
+      - install -Dm755 "$(find deb-extract -path '*/usr/bin/aria2c' -type f | head -1)" /app/bin/aria2c
       - if [ -d deb-extract/usr/lib ]; then cp -r deb-extract/usr/lib/. /app/lib/; fi
       - |
-        desktop=$(ls deb-extract/usr/share/applications/*.desktop | head -1)
-        sed -e 's/^Icon=.*/Icon=com.fitlauncher.carrotrub/' "$desktop" > com.fitlauncher.carrotrub.desktop
+        desktop=$(find deb-extract -path '*/share/applications/*.desktop' | head -1)
+        sed -e 's/^Icon=.*/Icon=com.fitlauncher.carrotrub/' -e 's/^Exec=.*/Exec=fit-launcher/' "$desktop" > com.fitlauncher.carrotrub.desktop
         install -Dm644 com.fitlauncher.carrotrub.desktop /app/share/applications/com.fitlauncher.carrotrub.desktop
       - |
-        for png in deb-extract/usr/share/icons/hicolor/*/apps/*.png; do
-          size=$(echo "$png" | cut -d/ -f6 | sed 's/@2//')
+        find deb-extract -path '*/icons/hicolor/*/apps/*.png' | while read -r png; do
+          size=$(basename "$(dirname "$(dirname "$png")")" | sed 's/@2//')
           install -Dm644 "$png" "/app/share/icons/hicolor/$size/apps/com.fitlauncher.carrotrub.png"
         done
       - install -Dm644 com.fitlauncher.carrotrub.metainfo.xml /app/share/metainfo/com.fitlauncher.carrotrub.metainfo.xml
