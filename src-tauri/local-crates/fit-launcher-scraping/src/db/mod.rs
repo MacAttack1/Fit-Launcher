@@ -14,7 +14,7 @@ use crate::errors::ScrapingError;
 
 pub use games::{
     batch_insert_sitemap_stubs, cleanup_expired_games, clear_all_game_data, clear_game_cache,
-    extract_slug, get_game_by_hash, get_game_count, get_games_by_category,
+    extract_slug, get_all_games, get_game_by_hash, get_game_count, get_games_by_category,
     get_pastebin_by_magnet_hash, insert_sitemap_stub, is_game_cache_valid, set_category_games,
     upsert_game,
 };

@@ -348,3 +348,38 @@ pub fn set_category_games(
     tx.commit()?;
     Ok(())
 }
+
+/// Every game row, including sitemap-only stubs (which have empty details).
+pub fn get_all_games(conn: &Connection) -> Result<Vec<Game>, ScrapingError> {
+    let mut stmt = conn.prepare(
+        r#"
+        SELECT g.href, g.title, COALESCE(g.img, ''), COALESCE(g.details, ''), COALESCE(g.features, ''),
+               COALESCE(g.description, ''), COALESCE(g.gameplay_features, ''), COALESCE(g.included_dlcs, ''),
+               COALESCE(g.pastebin_link, ''), COALESCE(g.magnetlink, ''), COALESCE(g.tag, ''), g.secondary_images
+        FROM games g
+        LEFT JOIN game_categories gc ON gc.url_hash = g.url_hash AND gc.category = 'all'
+        ORDER BY (COALESCE(g.details, '') = ''), gc.position IS NULL, gc.position, g.title COLLATE NOCASE
+        "#,
+    )?;
+
+    let games = stmt
+        .query_map([], |row| {
+            Ok(Game {
+                href: row.get(0)?,
+                title: row.get(1)?,
+                img: row.get(2)?,
+                details: row.get(3)?,
+                features: row.get(4)?,
+                description: row.get(5)?,
+                gameplay_features: row.get(6)?,
+                included_dlcs: row.get(7)?,
+                pastebin_link: row.get(8)?,
+                magnetlink: row.get(9)?,
+                tag: row.get(10)?,
+                secondary_images: parse_secondary_images(row.get(11)?),
+            })
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+
+    Ok(games)
+}

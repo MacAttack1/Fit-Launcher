@@ -86,6 +86,49 @@ impl WpGameFetcher {
         Ok(all_games)
     }
 
+    /// Every post on the source site, newest first, 99 per request.
+    /// Stops at the first empty page (or the error WordPress returns past the
+    /// last page). `on_page(page, games_so_far)` reports progress.
+    pub async fn fetch_all_games(
+        mut on_page: impl FnMut(u8, usize),
+    ) -> Result<Vec<Game>, ScrapingError> {
+        let endpoint = Endpoint::<EnpointWpLosslessRepack>::new();
+        let mut all_games = Vec::new();
+        let mut seen = HashSet::new();
+
+        for page in 1..=u8::MAX {
+            let posts: Vec<WpPost> = match endpoint
+                .call_query(&QueryWpLosslessRepack {
+                    per_page: 99,
+                    page: Some(page),
+                })
+                .await
+            {
+                Ok(p) => p,
+                // past the last page WordPress answers 400 rest_post_invalid_page_number
+                Err(e) if page > 1 => {
+                    info!("Full catalog: stopping at page {page}: {e}");
+                    break;
+                }
+                Err(e) => return Err(e),
+            };
+            if posts.is_empty() {
+                break;
+            }
+
+            let games: Vec<Game> = futures::stream::iter(posts)
+                .map(|post| async move { parse_game_from_wp(post) })
+                .buffer_unordered(10)
+                .filter_map(async move |opt| opt)
+                .collect()
+                .await;
+            all_games.extend(games.into_iter().filter(|g| seen.insert(g.href.clone())));
+            on_page(page, all_games.len());
+        }
+
+        Ok(all_games)
+    }
+
     pub async fn fetch_recent_games(&mut self, game_number: u8) -> Result<(), ScrapingError> {
         let endpoint = Endpoint::<EnpointWpLosslessRepack>::new();
         let posts: Vec<WpPost> = endpoint

@@ -191,3 +191,56 @@ export function hasActiveFilters(filters: FilterState): boolean {
     filters.originalSizeRange !== null
   );
 }
+
+export type SortMode = "default" | "title" | "genre" | "size-asc" | "size-desc";
+
+export const SORT_OPTIONS: { value: SortMode; label: string }[] = [
+  { value: "default", label: "Default order" },
+  { value: "genre", label: "Genre" },
+  { value: "title", label: "Title (A–Z)" },
+  { value: "size-asc", label: "Size (smallest)" },
+  { value: "size-desc", label: "Size (largest)" },
+];
+
+/** Genres with how many games have each, most common first. */
+export function getGenreCounts(games: Game[]): { genre: string; count: number }[] {
+  const counts = new Map<string, number>();
+  for (const game of games) {
+    for (const genre of extractGenres(game.tag)) {
+      counts.set(genre, (counts.get(genre) ?? 0) + 1);
+    }
+  }
+  return [...counts.entries()]
+    .map(([genre, count]) => ({ genre, count }))
+    .sort((a, b) => b.count - a.count || a.genre.localeCompare(b.genre));
+}
+
+/** Returns a sorted copy. Games without a genre/size go last. */
+export function sortGames(games: Game[], mode: SortMode): Game[] {
+  if (mode === "default") return games;
+  const byTitle = (a: Game, b: Game) =>
+    a.title.localeCompare(b.title, undefined, { sensitivity: "base" });
+  const copy = [...games];
+  switch (mode) {
+    case "title":
+      return copy.sort(byTitle);
+    case "genre": {
+      const first = (g: Game) => extractGenres(g.tag)[0] ?? "";
+      return copy.sort((a, b) => {
+        const ga = first(a), gb = first(b);
+        if (!ga !== !gb) return ga ? -1 : 1;
+        return ga.localeCompare(gb) || byTitle(a, b);
+      });
+    }
+    case "size-asc":
+    case "size-desc": {
+      const dir = mode === "size-asc" ? 1 : -1;
+      return copy.sort((a, b) => {
+        const sa = parseGameSize(a.details, "repack");
+        const sb = parseGameSize(b.details, "repack");
+        if (!sa !== !sb) return sa ? -1 : 1;
+        return (sa - sb) * dir || byTitle(a, b);
+      });
+    }
+  }
+}

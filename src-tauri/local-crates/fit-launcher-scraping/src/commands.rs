@@ -165,6 +165,87 @@ pub async fn rebuild_search_index(app: AppHandle) -> Result<(), ScrapingError> {
     crate::sitemap::build_search_index(&app).await
 }
 
+/// Progress for the Discover page's "Rebuild index" button.
+#[derive(Clone, serde::Serialize, specta::Type)]
+pub struct CatalogRebuildProgress {
+    /// "sitemaps" | "games" | "featured" | "index" | "done"
+    pub stage: String,
+    pub games: u32,
+    pub message: String,
+}
+
+fn emit_rebuild(app: &AppHandle, stage: &str, games: usize, message: impl Into<String>) {
+    use tauri::Emitter;
+    let _ = app.emit(
+        "catalog-rebuild-progress",
+        CatalogRebuildProgress {
+            stage: stage.into(),
+            games: games as u32,
+            message: message.into(),
+        },
+    );
+}
+
+/// Re-download the whole catalog with full details (genres, sizes, covers),
+/// refresh the featured list and rebuild the search index. Returns the number
+/// of games in the catalog.
+#[tauri::command]
+#[specta]
+pub async fn rebuild_full_catalog(app: AppHandle) -> Result<u32, ScrapingError> {
+    use crate::wordpress::WpGameFetcher;
+
+    emit_rebuild(&app, "sitemaps", 0, "Reading the site's game list...");
+    if let Err(e) = crate::sitemap::download_all_sitemaps(&app).await {
+        // Not fatal: the REST pass below is what fills in details.
+        tracing::warn!("Sitemap sync during rebuild failed: {e:?}");
+    }
+
+    emit_rebuild(&app, "games", 0, "Downloading game details...");
+    let progress_app = app.clone();
+    let games = WpGameFetcher::fetch_all_games(move |page, count| {
+        emit_rebuild(
+            &progress_app,
+            "games",
+            count,
+            format!("Downloading game details... page {page}, {count} games"),
+        );
+    })
+    .await?;
+
+    {
+        let conn = db::open_connection(&app)?;
+        db::set_category_games(&conn, "all", &games, db::hash_url)?;
+        // force the featured pool to re-roll instead of waiting a day
+        conn.execute("DELETE FROM metadata WHERE key = 'discovery_last_refresh'", [])?;
+    }
+
+    emit_rebuild(&app, "featured", games.len(), "Refreshing featured games...");
+    if let Err(e) = crate::discovery::refresh_discovery_games(app.clone()).await {
+        tracing::warn!("Featured refresh during rebuild failed: {e:?}");
+    }
+
+    emit_rebuild(&app, "index", games.len(), "Rebuilding search index...");
+    crate::sitemap::build_search_index(&app).await?;
+
+    let total = db::get_game_count(&db::open_connection(&app)?)?;
+    emit_rebuild(&app, "done", total, format!("Done: {total} games"));
+    {
+        use tauri::Emitter;
+        let _ = app.emit("discovery-ready", ());
+        let _ = app.emit("search-index-ready", ());
+    }
+    Ok(total as u32)
+}
+
+/// Every game in the local catalog: fully-scraped games first (newest first
+/// when a full rebuild has run), then games only known by title.
+#[tauri::command]
+#[specta]
+pub fn get_all_games(app: AppHandle) -> Result<Vec<Game>, ScrapingError> {
+    let conn = db::open_connection(&app)?;
+    db::get_all_games(&conn)
+}
+
 #[tauri::command]
 #[specta]
 pub fn get_search_index_path_cmd(app: AppHandle) -> String {

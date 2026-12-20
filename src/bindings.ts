@@ -367,24 +367,6 @@ async extractFuckingfastDdl(fuckingfastLinks: string[]) : Promise<DirectLink[]> 
 async findGameExecutable(folderPath: string) : Promise<string | null> {
     return await TAURI_INVOKE("find_game_executable", { folderPath });
 },
-/**
- * Lets the frontend decide between hide-to-tray and quitting on close.
- */
-async trayAvailable() : Promise<boolean> {
-    return await TAURI_INVOKE("tray_available");
-},
-/**
- * Add a game to Steam as a non-Steam shortcut for every Steam account on
- * this machine, with its cover as library artwork.
- */
-async steamAddShortcut(name: string, exePath: string, startDir: string | null, imageUrl: string | null) : Promise<Result<SteamShortcutResult, string>> {
-    try {
-    return { data: await TAURI_INVOKE("steam_add_shortcut", { name, exePath, startDir, imageUrl }), status: "ok" };
-} catch (e) {
-    if(e instanceof Error) throw e;
-    else return { error: e  as any, status: "error" };
-}
-},
 async folderExclusion(action: ExclusionAction) : Promise<Result<null, string>> {
     try {
     return { data: await TAURI_INVOKE("folder_exclusion", { action }), status: "ok" };
@@ -396,6 +378,18 @@ async folderExclusion(action: ExclusionAction) : Promise<Result<null, string>> {
 async folderExclusionCleanup(policy: ExclusionCleanupPolicy) : Promise<Result<null, string>> {
     try {
     return { data: await TAURI_INVOKE("folder_exclusion_cleanup", { policy }), status: "ok" };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { error: e  as any, status: "error" };
+}
+},
+/**
+ * Every game in the local catalog: fully-scraped games first (newest first
+ * when a full rebuild has run), then games only known by title.
+ */
+async getAllGames() : Promise<Result<Game[], ScrapingError>> {
+    try {
+    return { data: await TAURI_INVOKE("get_all_games"), status: "ok" };
 } catch (e) {
     if(e instanceof Error) throw e;
     else return { error: e  as any, status: "error" };
@@ -620,6 +614,19 @@ async querySearchIndex(query: string) : Promise<Result<SearchResult[], ScrapingE
 async quitApp() : Promise<void> {
     await TAURI_INVOKE("quit_app");
 },
+/**
+ * Re-download the whole catalog with full details (genres, sizes, covers),
+ * refresh the featured list and rebuild the search index. Returns the number
+ * of games in the catalog.
+ */
+async rebuildFullCatalog() : Promise<Result<number, ScrapingError>> {
+    try {
+    return { data: await TAURI_INVOKE("rebuild_full_catalog"), status: "ok" };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { error: e  as any, status: "error" };
+}
+},
 async rebuildSearchIndex() : Promise<Result<null, ScrapingError>> {
     try {
     return { data: await TAURI_INVOKE("rebuild_search_index"), status: "ok" };
@@ -726,11 +733,29 @@ async startExecutable(path: string) : Promise<Result<null, string>> {
     else return { error: e  as any, status: "error" };
 }
 },
+/**
+ * Add a game to Steam as a non-Steam shortcut for every Steam account on
+ * this machine, with its cover as library artwork.
+ */
+async steamAddShortcut(name: string, exePath: string, startDir: string | null, imageUrl: string | null) : Promise<Result<SteamShortcutResult, string>> {
+    try {
+    return { data: await TAURI_INVOKE("steam_add_shortcut", { exePath, imageUrl, name, startDir }), status: "ok" };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { error: e  as any, status: "error" };
+}
+},
 async stopGetGamesImages() : Promise<void> {
     await TAURI_INVOKE("stop_get_games_images");
 },
 async transformLegacyDownload(legacyItems: LegacyDownloadedGame[]) : Promise<DownloadedGame[]> {
     return await TAURI_INVOKE("transform_legacy_download", { legacyItems });
+},
+/**
+ * Lets the frontend decide between hide-to-tray and quitting on close.
+ */
+async trayAvailable() : Promise<boolean> {
+    return await TAURI_INVOKE("tray_available");
 },
 async updateDownloadedGameExecutableInfo(gameTitle: string, executableInfo: ExecutableInfo) : Promise<Result<null, string>> {
     try {

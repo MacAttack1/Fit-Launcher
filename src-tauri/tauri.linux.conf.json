@@ -1,5 +1,45 @@
 {
   "bundle": {
     "externalBin": []
+  },
+  "app": {
+    "windows": [
+      {
+        "label": "main",
+        "title": "Fit Launcher",
+        "minWidth": 1280,
+        "minHeight": 720,
+        "resizable": true,
+        "transparent": false,
+        "fullscreen": false,
+        "decorations": false,
+        "visible": false,
+        "useHttpsScheme": true,
+        "backgroundColor": [
+          15,
+          10,
+          20,
+          255
+        ]
+      },
+      {
+        "label": "splashscreen",
+        "url": "splashscreen.html",
+        "width": 400,
+        "height": 400,
+        "decorations": false,
+        "transparent": false,
+        "alwaysOnTop": false,
+        "center": true,
+        "title": "Splashscreen",
+        "useHttpsScheme": true,
+        "backgroundColor": [
+          15,
+          10,
+          20,
+          255
+        ]
+      }
+    ]
   }
 }
