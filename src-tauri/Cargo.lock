@@ -1624,6 +1624,7 @@ dependencies = [
  "fit-launcher-ui-automation",
  "futures",
  "image",
+ "libloading 0.8.9",
  "lru",
  "reqwest 0.12.26",
  "scraper",

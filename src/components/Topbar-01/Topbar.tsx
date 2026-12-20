@@ -52,7 +52,8 @@ export default function Topbar() {
   async function handleWindowClose() {
     const settings = await GlobalSettingsApi.getGamehubSettings();
 
-    if (settings.close_to_tray) {
+    // Only hide when a tray icon exists to bring the window back
+    if (settings.close_to_tray && (await commands.trayAvailable())) {
       await appWindow.hide();
 
       let permissionGranted = await isPermissionGranted();

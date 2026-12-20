@@ -8,7 +8,36 @@ use tracing::info;
 /// Global flag to signal intentional quit (bypasses hide-to-tray behavior)
 pub static QUITTING: AtomicBool = AtomicBool::new(false);
 
+/// Whether a tray icon was actually created. When false (e.g. a Linux desktop
+/// or AppImage where the appindicator library can't load), closing the window
+/// must quit instead of hiding, or the app would be unreachable.
+pub static TRAY_AVAILABLE: AtomicBool = AtomicBool::new(false);
+
+/// On Linux the tray needs libayatana-appindicator3 / libappindicator3, which
+/// tauri loads at runtime and *panics* if it can't. Probe it first.
+#[cfg(target_os = "linux")]
+fn tray_library_loads() -> bool {
+    for name in ["libayatana-appindicator3.so.1", "libappindicator3.so.1"] {
+        // SAFETY: only loading to check availability; no symbols are called.
+        match unsafe { libloading::Library::new(name) } {
+            Ok(_) => return true,
+            Err(e) => info!("tray: cannot load {name}: {e}"),
+        }
+    }
+    false
+}
+
+#[cfg(not(target_os = "linux"))]
+fn tray_library_loads() -> bool {
+    true
+}
+
 pub fn setup_tray(app: &App) -> TauriResult<()> {
+    if !tray_library_loads() {
+        info!("tray: appindicator library unavailable, running without a tray icon");
+        return Ok(());
+    }
+
     let quit_i = MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?;
     let show_app_i = MenuItem::with_id(app, "show_app", "Show App", true, None::<&str>)?;
     let hide_app_i = MenuItem::with_id(app, "hide_app", "Hide App", true, None::<&str>)?;
@@ -60,5 +89,6 @@ pub fn setup_tray(app: &App) -> TauriResult<()> {
         })
         .build(app)?;
 
+    TRAY_AVAILABLE.store(true, Ordering::Release);
     Ok(())
 }

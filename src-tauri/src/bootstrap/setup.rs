@@ -364,7 +364,10 @@ pub async fn start_app() -> anyhow::Result<()> {
         match event {
             tauri::RunEvent::ExitRequested { api, .. } => {
                 // Tray-based UX requires suppressing implicit exits unless explicitly quitting.
-                if crate::bootstrap::tray::QUITTING.load(std::sync::atomic::Ordering::Acquire) {
+                if crate::bootstrap::tray::QUITTING.load(std::sync::atomic::Ordering::Acquire)
+                    || !crate::bootstrap::tray::TRAY_AVAILABLE
+                        .load(std::sync::atomic::Ordering::Acquire)
+                {
                     return;
                 }
 

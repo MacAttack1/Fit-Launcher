@@ -368,6 +368,12 @@ async findGameExecutable(folderPath: string) : Promise<string | null> {
     return await TAURI_INVOKE("find_game_executable", { folderPath });
 },
 /**
+ * Lets the frontend decide between hide-to-tray and quitting on close.
+ */
+async trayAvailable() : Promise<boolean> {
+    return await TAURI_INVOKE("tray_available");
+},
+/**
  * Add a game to Steam as a non-Steam shortcut for every Steam account on
  * this machine, with its cover as library artwork.
  */

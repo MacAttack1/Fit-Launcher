@@ -312,3 +312,10 @@ pub fn quit_app() {
     crate::bootstrap::tray::QUITTING.store(true, Ordering::Release);
     std::process::exit(0);
 }
+
+/// Lets the frontend decide between hide-to-tray and quitting on close.
+#[tauri::command]
+#[specta]
+pub fn tray_available() -> bool {
+    crate::bootstrap::tray::TRAY_AVAILABLE.load(std::sync::atomic::Ordering::Acquire)
+}
