@@ -794,7 +794,7 @@ export type DebridCacheStatus = { is_cached: boolean; name: string | null; size:
 export type DebridDirectLink = { url: string; filename: string; size: number }
 export type DebridError = "InvalidApiKey" | "NotCached" | "RateLimited" | { ApiError: string } | { NetworkError: string } | "NotConfigured"
 export type DebridFile = { id: string; name: string; short_name: string; size: number }
-export type DebridProvider = "torbox" | "realdebrid" | "alldebrid"
+export type DebridProvider = "torbox" | "realdebrid" | "alldebrid" | "deepbrid"
 export type DebridProviderInfo = { id: DebridProvider; name: string; description: string; website: string; color: string; is_implemented: boolean; supports_cache_check: boolean }
 export type DebridTorrentInfo = { id: string; name: string; size: number; hash: string; files: DebridFile[] }
 export type DebridTorrentStatus = { id: string; status: string; is_ready: boolean; progress: number; speed: number | null; seeders: number | null; name: string; size: number }
@@ -881,7 +881,11 @@ included_dlcs: string; magnetlink: string; href: string; tag: string;
  */
 secondary_images: string[]; pastebin_link?: string }
 export type GameCollection = { name: string; games_list: Game[] }
-export type GamehubSettings = { nsfw_censorship: boolean; auto_get_colors_popular_games: boolean; close_to_tray: boolean; game_page_allow_comments: boolean }
+export type GamehubSettings = { nsfw_censorship: boolean; auto_get_colors_popular_games: boolean; close_to_tray: boolean; game_page_allow_comments: boolean; 
+/**
+ * Base URL of the site to scrape games from (e.g. "https://fitgirl-repacks.site").
+ */
+source_site_url?: string }
 export type General = { download_dir: string; concurrent_downloads?: number; folder_exclusion: boolean; folder_exclusion_cleanup: boolean }
 export type GlobalStat = { downloadSpeed: number; uploadSpeed: number; numActive: number; numWaiting: number; numStopped: number; numStoppedTotal: number }
 export type InstallationError = { IOError: string } | "AdminModeError"

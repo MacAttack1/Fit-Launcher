@@ -3,7 +3,8 @@
 use crate::credentials;
 use crate::debrid::{
     DebridCacheStatus, DebridDirectLink, DebridError, DebridFile, DebridProvider,
-    DebridProviderInfo, DebridTorrentInfo, DebridTorrentStatus, RealDebridClient, TorBoxClient,
+    DebridProviderInfo, DebridTorrentInfo, DebridTorrentStatus, DeepbridClient, RealDebridClient,
+    TorBoxClient,
 };
 use specta::specta;
 use tracing::info;
@@ -39,6 +40,7 @@ pub async fn debrid_check_cache(
             let client = RealDebridClient::new(api_key);
             client.check_cache(&hash).await
         }
+        DebridProvider::Deepbrid => DeepbridClient::new(api_key).check_cache(&hash).await,
         _ => Err(DebridError::NotConfigured),
     }
 }
@@ -60,6 +62,7 @@ pub async fn debrid_add_torrent(
             let client = RealDebridClient::new(api_key);
             client.add_torrent(&magnet).await
         }
+        DebridProvider::Deepbrid => DeepbridClient::new(api_key).add_torrent(&magnet).await,
         _ => Err(DebridError::NotConfigured),
     }
 }
@@ -84,6 +87,7 @@ pub async fn debrid_get_torrent_info(
             let client = RealDebridClient::new(api_key);
             client.get_torrent_info(&torrent_id).await
         }
+        DebridProvider::Deepbrid => DeepbridClient::new(api_key).get_torrent_info(&torrent_id).await,
         _ => Err(DebridError::NotConfigured),
     }
 }
@@ -116,6 +120,7 @@ pub async fn debrid_get_download_link(
                 .get_download_link(&torrent_id, &file.id, &file.short_name, file.size)
                 .await
         }
+        DebridProvider::Deepbrid => DeepbridClient::new(api_key).get_download_link(&torrent_id, &file).await,
         _ => Err(DebridError::NotConfigured),
     }
 }
@@ -154,6 +159,7 @@ pub async fn debrid_get_download_links(
             let client = RealDebridClient::new(api_key);
             client.get_all_download_links(&torrent_id).await
         }
+        DebridProvider::Deepbrid => DeepbridClient::new(api_key).get_download_links(&torrent_id, &files).await,
         _ => Err(DebridError::NotConfigured),
     }
 }
@@ -174,6 +180,7 @@ pub async fn debrid_get_torrent_status(
             let client = RealDebridClient::new(api_key);
             client.get_torrent_status(&torrent_id).await
         }
+        DebridProvider::Deepbrid => DeepbridClient::new(api_key).get_torrent_status(&torrent_id).await,
         _ => Err(DebridError::NotConfigured),
     }
 }
@@ -194,6 +201,7 @@ pub async fn debrid_delete_torrent(
             let client = RealDebridClient::new(api_key);
             client.delete_torrent(&torrent_id).await
         }
+        DebridProvider::Deepbrid => DeepbridClient::new(api_key).delete_torrent(&torrent_id).await,
         _ => Err(DebridError::NotConfigured),
     }
 }

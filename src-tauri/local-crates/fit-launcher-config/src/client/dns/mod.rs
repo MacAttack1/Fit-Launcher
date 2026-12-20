@@ -105,7 +105,9 @@ pub fn build_dns_client() -> Client {
 
     let cookie_jar = Arc::new(Jar::default());
     if let Ok(cookies) = Cookies::load_cookies() {
-        let url = "https://fitgirl-repacks.site".parse().unwrap();
+        let url = crate::settings::source_site_url()
+            .parse()
+            .unwrap_or_else(|_| crate::settings::DEFAULT_SOURCE_SITE_URL.parse().unwrap());
         cookie_jar.add_cookie_str(&cookies.to_header(), &url);
     }
 

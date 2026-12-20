@@ -6,7 +6,8 @@ use std::marker::PhantomData;
 pub trait EndpointSpec {
     type Req: Serialize;
     type Resp: DeserializeOwned;
-    const PATH: &'static str;
+    /// Full URL of the endpoint (may already contain a query string).
+    fn path() -> String;
 }
 
 pub struct Endpoint<S: EndpointSpec> {
@@ -25,12 +26,13 @@ impl<S: EndpointSpec> Endpoint<S> {
         let query_string = serde_urlencoded::to_string(query)
             .map_err(|e| ScrapingError::UrlEncoder(e.to_string()))?;
 
+        let path = S::path();
         let url = if query_string.is_empty() {
-            S::PATH.to_string()
-        } else if S::PATH.contains('?') {
-            format!("{}&{}", S::PATH, query_string)
+            path
+        } else if path.contains('?') {
+            format!("{}&{}", path, query_string)
         } else {
-            format!("{}?{}", S::PATH, query_string)
+            format!("{}?{}", path, query_string)
         };
 
         let cookies = fit_launcher_config::client::cookies::Cookies::load_cookies()
@@ -84,5 +86,10 @@ pub struct EnpointWpLosslessRepack;
 impl EndpointSpec for EnpointWpLosslessRepack {
     type Req = crate::wordpress::rest::query::QueryWpLosslessRepack;
     type Resp = Vec<crate::wordpress::rest::models::WpPost>;
-    const PATH: &'static str = "https://fitgirl-repacks.site/wp-json/wp/v2/posts?categories=5";
+    fn path() -> String {
+        format!(
+            "{}/wp-json/wp/v2/posts?categories=5",
+            fit_launcher_config::source_site_url()
+        )
+    }
 }

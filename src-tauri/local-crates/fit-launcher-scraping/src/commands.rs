@@ -249,8 +249,9 @@ pub async fn search_cover_urls(
         return Err(ScrapingError::GeneralError("Invalid cover batch".into()));
     }
     let client = CUSTOM_DNS_CLIENT.read().await.clone();
+    let site = fit_launcher_config::source_site_url();
     let posts = client
-        .get("https://fitgirl-repacks.site/wp-json/wp/v2/posts")
+        .get(format!("{site}/wp-json/wp/v2/posts"))
         .query(&[
             ("slug", slugs.join(",").as_str()),
             ("_fields", "slug,content.rendered"),
@@ -268,7 +269,7 @@ pub async fn search_cover_urls(
             for (slug, src) in &covers {
                 if let Err(err) = conn.execute(
                     "UPDATE games SET img = ?1 WHERE href = ?2 AND (img IS NULL OR img = '')",
-                    rusqlite::params![src, format!("https://fitgirl-repacks.site/{slug}/")],
+                    rusqlite::params![src, format!("{site}/{slug}/")],
                 ) {
                     tracing::warn!("Could not cache search cover metadata: {err}");
                 }

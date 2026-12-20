@@ -68,6 +68,33 @@ pub fn get_gamehub_settings() -> GamehubSettings {
     serde_json::from_str::<GamehubSettings>(&file_content).unwrap_or_default()
 }
 
+/// Normalized base URL of the site to scrape, from the gamehub settings.
+/// Never has a trailing slash; falls back to the default site when unset or invalid.
+pub fn source_site_url() -> String {
+    normalize_source_site_url(&get_gamehub_settings().source_site_url)
+}
+
+pub fn normalize_source_site_url(raw: &str) -> String {
+    let trimmed = raw.trim().trim_end_matches('/');
+    if trimmed.is_empty() {
+        return super::creation::DEFAULT_SOURCE_SITE_URL.to_string();
+    }
+    let with_scheme = if trimmed.contains("://") {
+        trimmed.to_string()
+    } else {
+        format!("https://{trimmed}")
+    };
+    match reqwest::Url::parse(&with_scheme) {
+        Ok(url) if url.host_str().is_some() && matches!(url.scheme(), "http" | "https") => {
+            with_scheme
+        }
+        _ => {
+            error!("Invalid source site URL {raw:?}, falling back to default");
+            super::creation::DEFAULT_SOURCE_SITE_URL.to_string()
+        }
+    }
+}
+
 #[tauri::command]
 #[specta]
 pub fn get_dns_settings() -> FitLauncherDnsConfig {
@@ -431,4 +458,18 @@ pub fn open_logs_directory() -> Result<(), String> {
     }
 
     Ok(())
+}
+
+#[cfg(test)]
+mod source_site_tests {
+    use super::normalize_source_site_url;
+
+    #[test]
+    fn normalizes() {
+        assert_eq!(normalize_source_site_url(""), "https://fitgirl-repacks.site");
+        assert_eq!(normalize_source_site_url("  roms.example.com/ "), "https://roms.example.com");
+        assert_eq!(normalize_source_site_url("http://192.168.1.5:8080/"), "http://192.168.1.5:8080");
+        assert_eq!(normalize_source_site_url("https://my.site/games/"), "https://my.site/games");
+        assert_eq!(normalize_source_site_url("ftp://nope"), "https://fitgirl-repacks.site");
+    }
 }

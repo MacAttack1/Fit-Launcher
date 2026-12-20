@@ -1,0 +1,7 @@
+{
+  "bundle": {
+    "createUpdaterArtifacts": false,
+    "targets": ["appimage"],
+    "externalBin": ["binaries/aria2c"]
+  }
+}

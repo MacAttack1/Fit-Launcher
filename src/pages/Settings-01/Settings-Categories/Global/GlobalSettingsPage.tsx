@@ -225,6 +225,7 @@ function GlobalSettingsPage(props: { settingsPart: GlobalSettingsPart }): JSX.El
             <DisplayPart
               settings={() => globalSettings()!.display}
               handleSwitchCheckChange={handleSwitchCheckChange}
+              handleTextCheckChange={handleTextCheckChange}
               isDirty={isDirty}
               savePulse={savePulse}
             />

@@ -38,7 +38,7 @@
     "updater": {
       "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEQ2OUMxMDA5RTMzOTk2MUIKUldRYmxqbmpDUkNjMWwxR1ZDbUg2dVFrclVlWmxoaG8ybXUvQituS3AwWEpxT1BxckViN2o2RTMK",
       "endpoints": [
-        "https://gist.githubusercontent.com/CarrotRub/495fb3cd9e893a19b3d961309e299fc7/raw/"
+        "https://github.com/MacAttack1/Fit-Launcher/releases/latest/download/latest.json"
       ],
       "windows": {
         "installMode": "basicUi"

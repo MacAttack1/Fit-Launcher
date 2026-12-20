@@ -23,7 +23,7 @@ pub async fn perform_network_request(app_handle: AppHandle) {
             let app_handle_inner = app_handle_clone.clone();
 
             spawn(async move {
-                match reqwest::get("https://fitgirl-repacks.site").await {
+                match reqwest::get(fit_launcher_config::source_site_url()).await {
                     Ok(resp) => {
                         let _ = resp.text().await;
                         info!("perform_network_request: network request successful");

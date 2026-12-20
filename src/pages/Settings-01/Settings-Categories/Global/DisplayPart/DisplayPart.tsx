@@ -9,6 +9,7 @@ import LabelCheckboxSettings from "../../Components/UI/LabelCheckbox/LabelCheckb
 import LabelDropdownSettings from "../../Components/UI/LabelDropdown/LabelDropdown";
 import LabelButtonSettings from "../../Components/UI/LabelButton/LabelButton";
 import LabelRangeSettings from "../../Components/UI/LabelRange/LabelRange";
+import LabelTextInputSettings from "../../Components/UI/LabelTextInput/LabelTextInput";
 import { ThemeManagerApi } from "../../../../../api/theme/api";
 
 import { hideCharacterArtwork, toggleCharacterArtwork } from "../../../../../stores/characterArtwork";
@@ -51,6 +52,13 @@ export default function DisplayPart(props: SettingsSectionProps<GamehubSettings>
     return (
         <Show when={props.settings} fallback={<LoadingPage />}>
             <PageGroup title="Display Settings">
+                <LabelTextInputSettings
+                    text="Game Source Site"
+                    typeText="Site to scrape games from. Leave empty for https://fitgirl-repacks.site. Clear the game cache after changing it."
+                    value={props.settings().source_site_url ?? ""}
+                    placeholder="https://fitgirl-repacks.site"
+                    onInput={(value: string) => props.handleTextCheckChange?.("display.source_site_url", value)}
+                />
                 <LabelCheckboxSettings
                     text="Hide NSFW Content"
                     typeText="Hides any NSFW content everywhere except in downloaded games"

@@ -9,6 +9,7 @@ pub enum DebridProvider {
     TorBox,
     RealDebrid,
     AllDebrid,
+    Deepbrid,
 }
 
 impl std::fmt::Display for DebridProvider {
@@ -17,6 +18,7 @@ impl std::fmt::Display for DebridProvider {
             DebridProvider::TorBox => write!(f, "TorBox"),
             DebridProvider::RealDebrid => write!(f, "RealDebrid"),
             DebridProvider::AllDebrid => write!(f, "AllDebrid"),
+            DebridProvider::Deepbrid => write!(f, "Deepbrid"),
         }
     }
 }
@@ -27,6 +29,7 @@ impl DebridProvider {
             DebridProvider::TorBox,
             DebridProvider::RealDebrid,
             DebridProvider::AllDebrid,
+            DebridProvider::Deepbrid,
         ]
     }
 
@@ -57,6 +60,15 @@ impl DebridProvider {
                 website: "https://alldebrid.com".to_string(),
                 color: "purple".to_string(),
                 is_implemented: false,
+                supports_cache_check: false,
+            },
+            DebridProvider::Deepbrid => DebridProviderInfo {
+                id: *self,
+                name: "Deepbrid".to_string(),
+                description: "Premium link generator with torrent and magnet support".to_string(),
+                website: "https://www.deepbrid.com".to_string(),
+                color: "green".to_string(),
+                is_implemented: true,
                 supports_cache_check: false,
             },
         }

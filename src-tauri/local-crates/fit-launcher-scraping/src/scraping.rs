@@ -78,7 +78,8 @@ fn write_games_to_db(app: &AppHandle, games: &[Game], category: &str) -> Result<
 pub async fn scrape_popular_games(app: AppHandle) -> Result<(), ScrapingError> {
     let start = Instant::now();
 
-    let body = fetch_page("https://fitgirl-repacks.site/popular-repacks/", &app).await?;
+    let site = fit_launcher_config::source_site_url();
+    let body = fetch_page(&format!("{site}/popular-repacks/"), &app).await?;
     let doc = Html::parse_document(&body);
 
     let popular_data: Vec<(String, String)> = doc
@@ -194,18 +195,16 @@ pub async fn scrape_popular_games(app: AppHandle) -> Result<(), ScrapingError> {
 pub async fn scrape_recently_updated(app: AppHandle) -> Result<(), ScrapingError> {
     let start = Instant::now();
 
-    let body = fetch_page(
-        "https://fitgirl-repacks.site/category/updates-digest/",
-        &app,
-    )
-    .await?;
+    let site = fit_launcher_config::source_site_url();
+    let site_prefix = format!("{site}/");
+    let body = fetch_page(&format!("{site}/category/updates-digest/"), &app).await?;
     let doc = Html::parse_document(&body);
 
     let links: Vec<String> = doc
         .select(&scraper::Selector::parse(".su-spoiler-content > a:first-child").unwrap())
         .filter_map(|e| e.value().attr("href"))
         .filter(|href| {
-            href.starts_with("https://fitgirl-repacks.site/")
+            href.starts_with(&site_prefix)
                 && !href.contains('<')
                 && !href.contains('>')
         })

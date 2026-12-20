@@ -1,6 +1,6 @@
 //! Sitemap downloading and parsing.
 //!
-//! Downloads sitemaps from FitGirl Repacks and stores game URLs directly in the games table.
+//! Downloads sitemaps from the configured source site (FitGirl Repacks by default) and stores game URLs directly in the games table.
 
 use std::time::Duration;
 
@@ -14,16 +14,19 @@ use tracing::{info, warn};
 use crate::db::{self, SearchIndexEntry};
 use crate::errors::ScrapingError;
 
-const BASE_URL: &str = "https://fitgirl-repacks.site/sitemap_index.xml";
 const MAX_CONCURRENT: usize = 4;
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(20);
 
 /// Download all sitemaps and store game URLs in the games table.
 pub async fn download_all_sitemaps(app: &AppHandle) -> Result<(), ScrapingError> {
     let client = CUSTOM_DNS_CLIENT.read().await.clone();
-    let sitemap_index = fetch_sitemap(&client, BASE_URL).await?;
+    let site = fit_launcher_config::source_site_url();
+    let sitemap_index = fetch_sitemap(&client, &format!("{site}/sitemap_index.xml")).await?;
 
-    let re = Regex::new(r"https://fitgirl-repacks\.site/post-sitemap(?:\d*)\.xml")?;
+    let re = Regex::new(&format!(
+        r"{}/post-sitemap(?:\d*)\.xml",
+        regex::escape(&site)
+    ))?;
     let mut urls: Vec<String> = re
         .find_iter(&sitemap_index)
         .map(|m| m.as_str().to_string())

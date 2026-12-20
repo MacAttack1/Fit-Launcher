@@ -193,7 +193,13 @@ pub async fn aria2_client_from_config(
         let exec = if cfg!(windows) {
             current_exe().unwrap().parent().unwrap().join("aria2c.exe")
         } else {
-            PathBuf::from("aria2c")
+            // Prefer an aria2c bundled next to the executable (SteamOS AppImage),
+            // otherwise fall back to the system one on PATH.
+            current_exe()
+                .ok()
+                .and_then(|p| p.parent().map(|d| d.join("aria2c")))
+                .filter(|p| p.is_file())
+                .unwrap_or_else(|| PathBuf::from("aria2c"))
         };
 
         let rpc_port = find_port_in_range(*port, 10, None).await.ok_or_else(|| {
