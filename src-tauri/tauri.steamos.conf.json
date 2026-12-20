@@ -1,7 +1,7 @@
 {
   "bundle": {
     "createUpdaterArtifacts": false,
-    "targets": ["appimage"],
+    "targets": ["deb"],
     "externalBin": ["binaries/aria2c"]
   }
 }

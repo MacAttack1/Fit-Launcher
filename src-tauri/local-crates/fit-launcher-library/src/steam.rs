@@ -238,11 +238,17 @@ fn steam_is_running() -> bool {
     }
     #[cfg(not(windows))]
     {
-        std::process::Command::new("pgrep")
+        let seen = std::process::Command::new("pgrep")
             .args(["-x", "steam"])
             .output()
             .map(|o| o.status.success())
-            .unwrap_or(false)
+            .unwrap_or(false);
+        // Inside the Flatpak we can't see host processes; Steam's pid file is
+        // the best hint (better to suggest a restart than to stay silent).
+        seen || (std::env::var_os("FLATPAK_ID").is_some()
+            && directories::BaseDirs::new()
+                .map(|b| b.home_dir().join(".steam/steam.pid").exists())
+                .unwrap_or(false))
     }
 }
 
