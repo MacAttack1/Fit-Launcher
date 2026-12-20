@@ -367,6 +367,18 @@ async extractFuckingfastDdl(fuckingfastLinks: string[]) : Promise<DirectLink[]> 
 async findGameExecutable(folderPath: string) : Promise<string | null> {
     return await TAURI_INVOKE("find_game_executable", { folderPath });
 },
+/**
+ * Add a game to Steam as a non-Steam shortcut for every Steam account on
+ * this machine, with its cover as library artwork.
+ */
+async steamAddShortcut(name: string, exePath: string, startDir: string | null, imageUrl: string | null) : Promise<Result<SteamShortcutResult, string>> {
+    try {
+    return { data: await TAURI_INVOKE("steam_add_shortcut", { name, exePath, startDir, imageUrl }), status: "ok" };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { error: e  as any, status: "error" };
+}
+},
 async folderExclusion(action: ExclusionAction) : Promise<Result<null, string>> {
     try {
     return { data: await TAURI_INVOKE("folder_exclusion", { action }), status: "ok" };
@@ -890,7 +902,11 @@ export type General = { download_dir: string; concurrent_downloads?: number; fol
 export type GlobalStat = { downloadSpeed: number; uploadSpeed: number; numActive: number; numWaiting: number; numStopped: number; numStoppedTotal: number }
 export type InstallationError = { IOError: string } | "AdminModeError"
 export type InstallationInfo = { output_folder: string; download_folder: string; file_list: string[] }
-export type InstallationSettings = { auto_clean: boolean; auto_install: boolean; two_gb_limit: boolean; directx_install: boolean; microsoftcpp_install: boolean }
+export type InstallationSettings = { auto_clean: boolean; auto_install: boolean; two_gb_limit: boolean; directx_install: boolean; microsoftcpp_install: boolean; 
+/**
+ * Add each game to Steam as a non-Steam shortcut once it's installed.
+ */
+add_to_steam?: boolean }
 export type Job = { id: string; metadata: JobMetadata; game: Game; job_path: string; source: DownloadSource; gids: string[]; ddl: DdlJob | null; torrent: TorrentJob | null; state: DownloadState; status: AggregatedStatus | null }
 export type JobMetadata = { game_title: string; target_path: string; created_at: string; updated_at: string }
 export type JsonValue = null | boolean | number | string | JsonValue[] | Partial<{ [key in string]: JsonValue }>
@@ -900,6 +916,19 @@ export type Rating = { id: number; val: number; user_val: number }
 export type ScrapingError = { type: "articleNotFound"; data: string } | { type: "reqwestError"; data: string } | { type: "selectorError"; data: string } | { type: "jsonError"; data: string } | { type: "generalError"; data: string } | { type: "emptySearchCatalog"; data: string } | { type: "httpStatusCodeError"; data: string } | { type: "ddsGuardError"; data: string } | { type: "timeoutError"; data: string } | { type: "ioerror"; data: string } | { type: "windowError"; data: string } | { type: "cookieError"; data: string } | { type: "urlParseError"; data: string } | { type: "regexError"; data: string } | { type: "semaphoreError"; data: string } | { type: "urlEncoder"; data: string }
 export type SearchResult = { slug: string; title: string; href: string; img: string | null }
 export type SettingsConfigurationError = { message: string }
+export type SteamShortcutResult = { 
+/**
+ * Number of Steam accounts the game was newly added to.
+ */
+added: number; 
+/**
+ * Number of Steam accounts that already had it.
+ */
+already_present: number; 
+/**
+ * Steam must be restarted before new shortcuts appear.
+ */
+steam_running: boolean }
 export type TorrentApiError = { ApiConfigError: string } | "ConfigRetrievalError" | "AdminModeError" | { Aria2StartupError: string } | { ConfigurationError: string } | { InitError: string } | { IOError: string } | "LibrqbitError" | "MetadataError" | "TorrentNotFound" | "InvalidMagnet" | "UnexpectedTorrentState" | "ConfigChangeDuringDownload"
 export type TorrentExternInfo = { title: string; img: string; desc: string; magnetlink: string; href: string; tag: string }
 export type TorrentJob = { torrent_bytes: number[]; file_indices: number[]; torrent_files: FileInfo[]; info_hash: string; magnet: string }

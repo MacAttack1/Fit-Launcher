@@ -1,6 +1,7 @@
 import { createResource, createSignal, For, Show } from "solid-js";
 import { showError } from "../../../helpers/error";
-import { Play, Settings, Info, Trash2, BookmarkPlus } from "lucide-solid";
+import { Play, Settings, Info, Trash2, BookmarkPlus, Gamepad2 } from "lucide-solid";
+import { message } from "@tauri-apps/plugin-dialog";
 import { DownloadedGame, Game, ExecutableInfo, commands } from "../../../bindings";
 import { LibraryApi } from "../../../api/library/api";
 import createBasicChoicePopup from "../../../Pop-Ups/Basic-Choice-PopUp/Basic-Choice-PopUp";
@@ -153,6 +154,28 @@ export default function GameDownloadedItem(props: {
   const resolvedLayout = () => props.layoutType?.() ?? "column";
   const iconButton = "grid size-8 shrink-0 place-items-center rounded-md text-muted hover:bg-secondary-20 hover:text-text focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent";
 
+  async function addToSteam(game: DownloadedGame) {
+    try {
+      const res = await commands.steamAddShortcut(
+        game.title,
+        game.executable_info.executable_path,
+        null,
+        game.img || null
+      );
+      if (res.status === "error") {
+        await showError(res.error, "Add to Steam");
+        return;
+      }
+      const { added, steam_running } = res.data;
+      const text = added > 0
+        ? `${game.title} was added to your Steam library.${steam_running ? " Restart Steam to see it." : ""}`
+        : `${game.title} is already in your Steam library.`;
+      await message(text, { title: "Fit Launcher", kind: "info" });
+    } catch (err) {
+      await showError(err, "Add to Steam");
+    }
+  }
+
   function GameActions(action: { game: DownloadedGame; compact?: boolean }) {
     const primaryLabel = () => canPlay(action.game) ? "Play" : "Locate executable";
     const runPrimary = () => canPlay(action.game)
@@ -186,6 +209,11 @@ export default function GameDownloadedItem(props: {
           <button type="button" class={iconButton} title="Add to collection" aria-label="Add to collection" onClick={() => addGameToCollection(action.game)}>
             <BookmarkPlus class="size-4" aria-hidden="true" />
           </button>
+          <Show when={canPlay(action.game)}>
+            <button type="button" class={iconButton} title="Add to Steam" aria-label="Add to Steam" onClick={() => addToSteam(action.game)}>
+              <Gamepad2 class="size-4" aria-hidden="true" />
+            </button>
+          </Show>
           <Show when={!action.compact}>
             <button
               type="button"

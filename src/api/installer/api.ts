@@ -143,6 +143,18 @@ class InstallerService {
             });
           }
 
+          if (
+            saved.status !== "error" &&
+            settings.add_to_steam !== false &&
+            dwlnd_game.executable_info.executable_path
+          ) {
+            await this.addToSteam(
+              dwlnd_game.title,
+              dwlnd_game.executable_info.executable_path,
+              dwlnd_game.img
+            );
+          }
+
           if (settings.auto_clean) {
             await commands.dmRemove(job.id);
           }
@@ -169,6 +181,26 @@ class InstallerService {
       }
 
     });
+  }
+
+  // Add an installed game to Steam as a non-Steam shortcut (never blocks the install flow)
+  async addToSteam(title: string, exePath: string, img?: string) {
+    try {
+      const res = await commands.steamAddShortcut(title, exePath, null, img || null);
+      if (res.status === "error") {
+        console.warn("[Installer] Could not add to Steam:", res.error);
+        return;
+      }
+      console.log("[Installer] Steam shortcut:", title, res.data);
+      if (res.data.added > 0 && res.data.steam_running) {
+        void message(
+          `${title} was added to your Steam library. Restart Steam to see it.`,
+          { title: "Fit Launcher", kind: "info" }
+        );
+      }
+    } catch (err) {
+      console.warn("[Installer] Could not add to Steam:", err);
+    }
   }
 
   async startTrackedInstall<T, E>(

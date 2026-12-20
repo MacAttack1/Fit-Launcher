@@ -26,6 +26,12 @@ export default function InstallSettingsPart(props: SettingsSectionProps<Installa
                     action={() => props.handleSwitchCheckChange?.("installation_settings.auto_clean")}
                 />
                 <LabelCheckboxSettings
+                    text="Add to Steam after install"
+                    typeText="Adds each installed game to your Steam library with its cover art (restart Steam to see it)"
+                    checked={props.settings().add_to_steam ?? true}
+                    action={() => props.handleSwitchCheckChange?.("installation_settings.add_to_steam")}
+                />
+                <LabelCheckboxSettings
                     text="Enable 2GB Limit for installation"
                     typeText="Will be automatically enabled if you have 8GB or less"
                     checked={props.settings().two_gb_limit}

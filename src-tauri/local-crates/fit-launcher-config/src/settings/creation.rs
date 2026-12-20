@@ -11,6 +11,13 @@ pub struct InstallationSettings {
     pub two_gb_limit: bool,
     pub directx_install: bool,
     pub microsoftcpp_install: bool,
+    /// Add each game to Steam as a non-Steam shortcut once it's installed.
+    #[serde(default = "default_true")]
+    pub add_to_steam: bool,
+}
+
+fn default_true() -> bool {
+    true
 }
 
 impl Default for InstallationSettings {
@@ -21,6 +28,7 @@ impl Default for InstallationSettings {
             two_gb_limit: true,
             directx_install: true,
             microsoftcpp_install: true,
+            add_to_steam: true,
         }
     }
 }

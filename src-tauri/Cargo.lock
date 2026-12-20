@@ -1819,6 +1819,7 @@ version = "0.1.0"
 dependencies = [
  "directories",
  "fit-launcher-scraping",
+ "reqwest 0.12.26",
  "serde",
  "serde_json",
  "specta",
