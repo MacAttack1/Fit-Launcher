@@ -1,7 +1,39 @@
 {
   "bundle": {
     "createUpdaterArtifacts": false,
-    "targets": ["deb"],
-    "externalBin": ["binaries/aria2c"]
+    "targets": [
+      "deb"
+    ],
+    "externalBin": [
+      "binaries/aria2c"
+    ]
+  },
+  "app": {
+    "windows": [
+      {
+        "label": "main",
+        "title": "Fit Launcher",
+        "minWidth": 1280,
+        "minHeight": 720,
+        "resizable": true,
+        "transparent": false,
+        "fullscreen": false,
+        "decorations": false,
+        "visible": false,
+        "useHttpsScheme": true
+      },
+      {
+        "label": "splashscreen",
+        "url": "splashscreen.html",
+        "width": 400,
+        "height": 400,
+        "decorations": false,
+        "transparent": false,
+        "alwaysOnTop": false,
+        "center": true,
+        "title": "Splashscreen",
+        "useHttpsScheme": true
+      }
+    ]
   }
 }

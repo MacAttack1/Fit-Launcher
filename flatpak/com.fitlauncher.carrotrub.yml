@@ -8,8 +8,9 @@ command: fit-launcher
 finish-args:
   - --share=network
   - --share=ipc
-  - --socket=wayland
-  - --socket=fallback-x11
+  # WebKitGTK flickers on KDE/Wayland with an undecorated window; run via
+  # XWayland like Game Mode (gamescope) does anyway.
+  - --socket=x11
   - --device=dri
   # Download folders, installed games and Steam's shortcuts/artwork
   # (~/.local/share/Steam, ~/.steam) all live under home.
@@ -19,6 +20,9 @@ finish-args:
   - --filesystem=xdg-run/tray-icon:create
   # WebKit's DMA-BUF renderer is what crashes on some handheld GPU stacks.
   - --env=WEBKIT_DISABLE_DMABUF_RENDERER=1
+  # With DMA-BUF off, accelerated compositing makes the UI flash in/out.
+  - --env=WEBKIT_DISABLE_COMPOSITING_MODE=1
+  - --env=GDK_BACKEND=x11
 modules:
   - name: fit-launcher
     buildsystem: simple
