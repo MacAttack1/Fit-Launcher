@@ -1,0 +1,523 @@
+//! Linux / SteamOS: run a FitGirl (Inno Setup) installer through Steam's Proton.
+//!
+//! This automates what works by hand on SteamOS (add setup.exe to Steam, run it
+//! with Proton, then add the game exe): the installer runs silently in its own
+//! Proton prefix, straight into the install folder, then the normal success path
+//! adds the game's exe to Steam with Proton.
+//!
+//! Inside the Flatpak the installer runs on the host (via `flatpak-spawn --host`),
+//! where Steam, Proton and the Steam Linux Runtime live.
+
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
+use tracing::{info, warn};
+
+/// Only one installer at a time (they share a Proton prefix and are heavy).
+pub static INSTALL_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+fn in_flatpak() -> bool {
+    std::env::var_os("FLATPAK_ID").is_some()
+}
+
+fn home() -> PathBuf {
+    std::env::var_os("HOME").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("/"))
+}
+
+/// Steam install roots on this machine (deduplicated).
+pub fn steam_roots() -> Vec<PathBuf> {
+    let h = home();
+    let mut seen = Vec::new();
+    [
+        ".local/share/Steam",
+        ".steam/steam",
+        ".steam/root",
+        ".var/app/com.valvesoftware.Steam/.local/share/Steam",
+    ]
+    .iter()
+    .map(|r| h.join(r))
+    .filter(|p| p.join("steamapps").is_dir())
+    .filter(|p| {
+        let c = std::fs::canonicalize(p).unwrap_or_else(|_| p.clone());
+        if seen.contains(&c) {
+            false
+        } else {
+            seen.push(c);
+            true
+        }
+    })
+    .collect()
+}
+
+/// Every Steam library folder (internal storage, SD card, extra drives).
+fn library_folders(root: &Path) -> Vec<PathBuf> {
+    let mut libs = vec![root.to_path_buf()];
+    let vdf = root.join("steamapps/libraryfolders.vdf");
+    if let Ok(text) = std::fs::read_to_string(vdf) {
+        for line in text.lines() {
+            let mut parts = line.split('"').filter(|s| !s.trim().is_empty());
+            if parts.next() == Some("path")
+                && let Some(p) = parts.next()
+            {
+                let p = PathBuf::from(p.replace("\\\\", "\\"));
+                if p.join("steamapps").is_dir() && !libs.contains(&p) {
+                    libs.push(p);
+                }
+            }
+        }
+    }
+    libs
+}
+
+pub struct ProtonSetup {
+    pub steam_root: PathBuf,
+    pub proton_dir: PathBuf,
+    /// SteamLinuxRuntime_sniper/_v2-entry-point, which Proton 8+ runs inside.
+    pub runtime_entry: Option<PathBuf>,
+}
+
+/// Rank: Proton Experimental first, then the highest numbered Proton, then GE.
+fn proton_rank(name: &str) -> (u8, Vec<u32>) {
+    let nums: Vec<u32> = name
+        .split(|c: char| !c.is_ascii_digit())
+        .filter_map(|s| s.parse().ok())
+        .collect();
+    if name == "Proton - Experimental" {
+        (3, nums)
+    } else if name.starts_with("Proton ") && !name.contains("Hotfix") {
+        (2, nums)
+    } else {
+        (1, nums)
+    }
+}
+
+pub fn find_proton() -> Option<ProtonSetup> {
+    for root in steam_roots() {
+        let mut candidates: Vec<(String, PathBuf)> = Vec::new();
+        let mut runtime_entry = None;
+        for lib in library_folders(&root) {
+            let common = lib.join("steamapps/common");
+            if let Ok(entries) = std::fs::read_dir(&common) {
+                for e in entries.flatten() {
+                    let name = e.file_name().to_string_lossy().to_string();
+                    if name.starts_with("Proton") && e.path().join("proton").is_file() {
+                        candidates.push((name, e.path()));
+                    }
+                }
+            }
+            let entry = common.join("SteamLinuxRuntime_sniper/_v2-entry-point");
+            if runtime_entry.is_none() && entry.is_file() {
+                runtime_entry = Some(entry);
+            }
+        }
+        if let Ok(entries) = std::fs::read_dir(root.join("compatibilitytools.d")) {
+            for e in entries.flatten() {
+                if e.path().join("proton").is_file() {
+                    candidates.push((e.file_name().to_string_lossy().to_string(), e.path()));
+                }
+            }
+        }
+        candidates.sort_by(|a, b| proton_rank(&b.0).cmp(&proton_rank(&a.0)));
+        if let Some((name, dir)) = candidates.into_iter().next() {
+            info!("proton: using {name} at {}", dir.display());
+            return Some(ProtonSetup {
+                steam_root: root,
+                proton_dir: dir,
+                runtime_entry,
+            });
+        }
+    }
+    None
+}
+
+/// Linux path -> the same file as Wine/Proton sees it (Z: is the root filesystem).
+pub fn wine_path(p: &Path) -> String {
+    format!("Z:{}", p.to_string_lossy().replace('/', "\\"))
+}
+
+/// Prefix the installers run in (shared, like a single "setup.exe" shortcut in Steam).
+fn installer_prefix() -> PathBuf {
+    home().join(".local/share/fit-launcher/proton-installer")
+}
+
+fn silent_args(install_dir: &Path) -> Vec<String> {
+    vec![
+        "/VERYSILENT".into(),
+        "/SP-".into(),
+        "/SUPPRESSMSGBOXES".into(),
+        "/NORESTART".into(),
+        "/NOCANCEL".into(),
+        format!("/DIR={}", wine_path(install_dir)),
+    ]
+}
+
+/// The full host command for running `setup` through Proton.
+fn build_command(px: &ProtonSetup, setup: &Path, args: &[String], install_dir: &Path) -> Command {
+    let prefix = installer_prefix();
+    let setup_dir = setup.parent().unwrap_or(Path::new("/"));
+    let mounts = format!(
+        "{}:{}",
+        setup_dir.display(),
+        install_dir.parent().unwrap_or(install_dir).display()
+    );
+    let env: Vec<(String, String)> = vec![
+        ("STEAM_COMPAT_DATA_PATH".into(), prefix.display().to_string()),
+        ("STEAM_COMPAT_CLIENT_INSTALL_PATH".into(), px.steam_root.display().to_string()),
+        ("STEAM_COMPAT_INSTALL_PATH".into(), setup_dir.display().to_string()),
+        // let the runtime container see download + install folders (incl. SD card)
+        ("STEAM_COMPAT_MOUNTS".into(), mounts),
+        ("SteamAppId".into(), "0".into()),
+        ("SteamGameId".into(), "0".into()),
+    ];
+
+    let mut program: Vec<String> = Vec::new();
+    if let Some(entry) = &px.runtime_entry {
+        program.extend([
+            entry.display().to_string(),
+            "--verb=waitforexitandrun".into(),
+            "--".into(),
+        ]);
+    }
+    program.extend([
+        px.proton_dir.join("proton").display().to_string(),
+        "waitforexitandrun".into(),
+        setup.display().to_string(),
+    ]);
+    program.extend(args.iter().cloned());
+
+    let mut cmd = if in_flatpak() {
+        let mut c = Command::new("flatpak-spawn");
+        c.arg("--host").arg(format!("--directory={}", setup_dir.display()));
+        for (k, v) in &env {
+            c.arg(format!("--env={k}={v}"));
+        }
+        c.args(&program);
+        c
+    } else {
+        let mut c = Command::new(&program[0]);
+        c.args(&program[1..]).current_dir(setup_dir).envs(env);
+        c
+    };
+    cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped());
+    cmd
+}
+
+/// Stop the installer's Wine processes (used on cancel).
+fn kill_prefix(px: &ProtonSetup) {
+    let pfx = installer_prefix().join("pfx");
+    for bin in ["files/bin/wineserver", "dist/bin/wineserver"] {
+        let ws = px.proton_dir.join(bin);
+        if !ws.is_file() {
+            continue;
+        }
+        let status = if in_flatpak() {
+            Command::new("flatpak-spawn")
+                .arg("--host")
+                .arg(format!("--env=WINEPREFIX={}", pfx.display()))
+                .arg(&ws)
+                .arg("-k")
+                .status()
+        } else {
+            Command::new(&ws).arg("-k").env("WINEPREFIX", &pfx).status()
+        };
+        info!("proton: wineserver -k -> {status:?}");
+        return;
+    }
+}
+
+pub fn dir_has_exe(dir: &Path) -> bool {
+    fn walk(d: &Path, depth: u32) -> bool {
+        if depth > 3 {
+            return false;
+        }
+        let Ok(entries) = std::fs::read_dir(d) else {
+            return false;
+        };
+        entries.flatten().any(|e| {
+            let p = e.path();
+            if p.is_dir() {
+                walk(&p, depth + 1)
+            } else {
+                let n = p.file_name().unwrap_or_default().to_string_lossy().to_lowercase();
+                n.ends_with(".exe") && !n.starts_with("unins")
+            }
+        })
+    }
+    walk(dir, 0)
+}
+
+/// Run one installer pass and wait. Returns the exit code.
+fn run_pass(
+    px: &ProtonSetup,
+    setup: &Path,
+    args: &[String],
+    install_dir: &Path,
+    cancel: &tokio_util::sync::CancellationToken,
+    tick: &mut dyn FnMut(Duration),
+) -> Result<i32, String> {
+    let mut cmd = build_command(px, setup, args, install_dir);
+    info!("proton: running {cmd:?}");
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| format!("Couldn't start Proton: {e}"))?;
+    let stderr = child.stderr.take();
+    let log = std::thread::spawn(move || {
+        use std::io::{BufRead, BufReader};
+        let mut tail: Vec<String> = Vec::new();
+        if let Some(s) = stderr {
+            for line in BufReader::new(s).lines().map_while(Result::ok) {
+                tail.push(line);
+                if tail.len() > 30 {
+                    tail.remove(0);
+                }
+            }
+        }
+        tail
+    });
+
+    let started = Instant::now();
+    let status = loop {
+        if cancel.is_cancelled() {
+            let _ = child.kill();
+            kill_prefix(px);
+            let _ = child.wait();
+            return Err("Installation was cancelled".into());
+        }
+        match child.try_wait() {
+            Ok(Some(st)) => break st,
+            Ok(None) => {}
+            Err(e) => return Err(format!("Lost track of the installer: {e}")),
+        }
+        std::thread::sleep(Duration::from_millis(500));
+        tick(started.elapsed());
+    };
+    let tail = log.join().unwrap_or_default();
+    let code = status.code().unwrap_or(-1);
+    if code != 0 {
+        warn!("proton: installer exited {code}; last output:\n{}", tail.join("\n"));
+    }
+    Ok(code)
+}
+
+/// Install `setup` into `install_dir` with Proton: silently first; if that
+/// doesn't produce a game, once more with the installer's window shown
+/// (folder already filled in) so it can be finished by hand.
+pub fn install(
+    setup: &Path,
+    install_dir: &Path,
+    cancel: &tokio_util::sync::CancellationToken,
+    tick: &mut dyn FnMut(&str, Duration),
+) -> Result<(), String> {
+    let px = find_proton().ok_or(
+        "Proton isn't installed. In Steam, install \"Proton Experimental\" \
+         (Library > Tools), then retry the install.",
+    )?;
+    std::fs::create_dir_all(installer_prefix()).map_err(|e| e.to_string())?;
+    std::fs::create_dir_all(install_dir).map_err(|e| e.to_string())?;
+
+    let code = run_pass(&px, setup, &silent_args(install_dir), install_dir, cancel, &mut |t| {
+        tick("Installing with Proton", t)
+    })?;
+    if code == 0 && dir_has_exe(install_dir) {
+        return Ok(());
+    }
+    warn!("proton: silent install gave exit {code}, game present: {}", dir_has_exe(install_dir));
+
+    // Show the installer so it can be completed by hand, folder preset.
+    let interactive = vec!["/SP-".to_string(), format!("/DIR={}", wine_path(install_dir))];
+    let code = run_pass(&px, setup, &interactive, install_dir, cancel, &mut |t| {
+        tick("Finish the installer window to continue", t)
+    })?;
+    if dir_has_exe(install_dir) {
+        Ok(())
+    } else {
+        Err(format!(
+            "The installer finished (exit code {code}) but no game was found in {}",
+            install_dir.display()
+        ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn wine_paths() {
+        assert_eq!(wine_path(Path::new("/home/deck/Games/elden-ring")), "Z:\\home\\deck\\Games\\elden-ring");
+        assert_eq!(wine_path(Path::new("/run/media/mmcblk0p1/Games/x")), "Z:\\run\\media\\mmcblk0p1\\Games\\x");
+    }
+
+    #[test]
+    fn proton_preference() {
+        let mut names = vec!["GE-Proton9-20", "Proton 9.0 (Beta)", "Proton - Experimental", "Proton 10.0", "Proton Hotfix"];
+        names.sort_by(|a, b| proton_rank(b).cmp(&proton_rank(a)));
+        assert_eq!(names[0], "Proton - Experimental");
+        assert_eq!(names[1], "Proton 10.0");
+    }
+
+    #[test]
+    fn finds_proton_in_fake_steam() {
+        let home = std::env::temp_dir().join(format!("fl-proton-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        let sd = home.join("sdcard");
+        let steam = home.join(".local/share/Steam");
+        for d in [
+            steam.join("steamapps/common/Proton 9.0 (Beta)"),
+            sd.join("steamapps/common/Proton - Experimental"),
+            steam.join("steamapps/common/SteamLinuxRuntime_sniper"),
+        ] {
+            std::fs::create_dir_all(&d).unwrap();
+        }
+        std::fs::write(steam.join("steamapps/common/Proton 9.0 (Beta)/proton"), "").unwrap();
+        std::fs::write(sd.join("steamapps/common/Proton - Experimental/proton"), "").unwrap();
+        std::fs::write(steam.join("steamapps/common/SteamLinuxRuntime_sniper/_v2-entry-point"), "").unwrap();
+        std::fs::write(
+            steam.join("steamapps/libraryfolders.vdf"),
+            format!("\"libraryfolders\"\n{{\n\t\"0\"\n\t{{\n\t\t\"path\"\t\t\"{}\"\n\t}}\n\t\"1\"\n\t{{\n\t\t\"path\"\t\t\"{}\"\n\t}}\n}}\n", steam.display(), sd.display()),
+        )
+        .unwrap();
+        // SAFETY: test-only, single-threaded use of HOME
+        unsafe { std::env::set_var("HOME", &home) };
+        let px = find_proton().expect("proton");
+        assert!(px.proton_dir.ends_with("Proton - Experimental"), "{:?}", px.proton_dir);
+        assert!(px.runtime_entry.is_some());
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    /// End-to-end against a fake Steam: fake Proton + runtime scripts that act
+    /// like the real ones (run "setup.exe", which "installs" into /DIR=).
+    /// MODE in the setup file controls the fake installer's behavior.
+    #[test]
+    fn installs_through_fake_proton() {
+        use std::os::unix::fs::PermissionsExt;
+        let home = std::env::temp_dir().join(format!("fl-proton-e2e-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        let steam = home.join(".local/share/Steam");
+        let proton_dir = steam.join("steamapps/common/Proton - Experimental");
+        let sniper = steam.join("steamapps/common/SteamLinuxRuntime_sniper");
+        std::fs::create_dir_all(&proton_dir).unwrap();
+        std::fs::create_dir_all(&sniper).unwrap();
+        let log = home.join("calls.log");
+        let exec = |p: &Path, body: String| {
+            std::fs::write(p, body).unwrap();
+            std::fs::set_permissions(p, std::fs::Permissions::from_mode(0o755)).unwrap();
+        };
+        // runtime entry: drop options up to "--", run the rest
+        exec(&sniper.join("_v2-entry-point"), format!(
+            "#!/bin/sh\nprintf 'runtime %s\\n' \"$*\" >> {log}\nwhile [ \"$1\" != \"--\" ]; do shift; done; shift\nexec \"$@\"\n",
+            log = log.display()));
+        // proton: "waitforexitandrun setup.exe args" -> run the fake setup with args
+        exec(&proton_dir.join("proton"), format!(
+            "#!/bin/sh\nprintf 'proton %s | PFX=%s CLIENT=%s MOUNTS=%s\\n' \"$*\" \"$STEAM_COMPAT_DATA_PATH\" \"$STEAM_COMPAT_CLIENT_INSTALL_PATH\" \"$STEAM_COMPAT_MOUNTS\" >> {log}\nshift\nsetup=$1; shift\nexec sh \"$setup\" \"$@\"\n",
+            log = log.display()));
+        std::fs::create_dir_all(proton_dir.join("files/bin")).unwrap();
+        exec(&proton_dir.join("files/bin/wineserver"), format!("#!/bin/sh\necho \"wineserver $* WINEPREFIX=$WINEPREFIX\" >> {}\n", log.display()));
+
+        // fake FitGirl setup.exe (a shell script): honours /DIR=Z:\..., /VERYSILENT
+        let dl = home.join("Downloads/Game");
+        std::fs::create_dir_all(&dl).unwrap();
+        let setup = dl.join("setup.exe");
+        let make_setup = |mode: &str| exec(&setup, format!(r#"#!/bin/sh
+MODE={mode}
+silent=0; dir=""
+for a in "$@"; do
+  case "$a" in
+    /VERYSILENT) silent=1 ;;
+    /DIR=*) dir=$(printf '%s' "${{a#/DIR=Z:}}" | tr '\\' '/') ;;
+  esac
+done
+printf 'setup silent=%s dir=%s\n' "$silent" "$dir" >> {log}
+if [ "$MODE" = hang ]; then sleep 30; fi
+if [ "$MODE" = silent_noop ] && [ $silent = 1 ]; then exit 0; fi
+if [ "$MODE" = fail ]; then exit 5; fi
+mkdir -p "$dir/bin" && echo game > "$dir/bin/Game.exe" && echo u > "$dir/unins000.exe"
+exit 0
+"#, log = log.display()));
+
+        // SAFETY: test-only; this test owns HOME / PATH for its duration
+        unsafe { std::env::set_var("HOME", &home) };
+        let cancel = tokio_util::sync::CancellationToken::new();
+        let phases = std::cell::RefCell::new(Vec::<String>::new());
+        let mut tick = |p: &str, _t: Duration| {
+            let mut ph = phases.borrow_mut();
+            if ph.last().map(String::as_str) != Some(p) {
+                ph.push(p.to_string())
+            }
+        };
+
+        // 1. silent install works first time
+        make_setup("ok");
+        let target = home.join("Games/elden-ring");
+        install(&setup, &target, &cancel, &mut tick).expect("silent install");
+        assert!(target.join("bin/Game.exe").is_file());
+        let calls = std::fs::read_to_string(&log).unwrap();
+        assert!(calls.contains("runtime --verb=waitforexitandrun --"), "{calls}");
+        assert!(calls.contains(&format!("setup silent=1 dir={}", target.display())), "{calls}");
+        assert!(calls.contains(&format!("PFX={}", home.join(".local/share/fit-launcher/proton-installer").display())), "{calls}");
+        assert!(calls.contains(&format!("CLIENT={}", steam.display())), "{calls}");
+        assert!(calls.contains(&format!("MOUNTS={}:{}", dl.display(), home.join("Games").display())), "{calls}");
+
+        // 2. silent run installs nothing -> installer window shown, then succeeds
+        std::fs::remove_file(&log).unwrap();
+        make_setup("silent_noop");
+        let target2 = home.join("Games/hades");
+        install(&setup, &target2, &cancel, &mut tick).expect("interactive fallback");
+        let calls = std::fs::read_to_string(&log).unwrap();
+        assert!(calls.contains("setup silent=1") && calls.contains("setup silent=0"), "{calls}");
+        assert!(phases.borrow().iter().any(|p| p.contains("Finish the installer window")), "{phases:?}");
+
+        // 3. installer fails both times -> clear error, nothing claimed installed
+        make_setup("fail");
+        let e = install(&setup, &home.join("Games/broken"), &cancel, &mut tick).unwrap_err();
+        assert!(e.contains("no game was found"), "{e}");
+
+        // 4. cancel while running -> stops and kills the prefix's wineserver
+        make_setup("hang");
+        let c2 = tokio_util::sync::CancellationToken::new();
+        let c3 = c2.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(1500));
+            c3.cancel();
+        });
+        let started = std::time::Instant::now();
+        let e = install(&setup, &home.join("Games/slow"), &c2, &mut |_, _| {}).unwrap_err();
+        assert!(e.contains("cancelled") && started.elapsed() < Duration::from_secs(10), "{e}");
+        assert!(std::fs::read_to_string(&log).unwrap().contains("wineserver -k"));
+
+        // 5. inside the Flatpak: same thing through flatpak-spawn --host
+        let fakebin = home.join("fakebin");
+        std::fs::create_dir_all(&fakebin).unwrap();
+        exec(&fakebin.join("flatpak-spawn"), format!(r#"#!/bin/sh
+printf 'flatpak-spawn %s\n' "$*" >> {log}
+[ "$1" = --host ] || exit 99; shift
+while :; do case "$1" in
+  --directory=*) cd "${{1#--directory=}}"; shift ;;
+  --env=*) export "${{1#--env=}}"; shift ;;
+  *) break ;;
+esac; done
+exec "$@"
+"#, log = log.display()));
+        make_setup("ok");
+        std::fs::remove_file(&log).unwrap();
+        let old_path = std::env::var("PATH").unwrap_or_default();
+        unsafe {
+            std::env::set_var("PATH", format!("{}:{old_path}", fakebin.display()));
+            std::env::set_var("FLATPAK_ID", "com.fitlauncher.carrotrub");
+        }
+        let target5 = home.join("Games/flatpak-game");
+        let r = install(&setup, &target5, &cancel, &mut tick);
+        unsafe {
+            std::env::set_var("PATH", old_path);
+            std::env::remove_var("FLATPAK_ID");
+        }
+        r.expect("flatpak install");
+        let calls = std::fs::read_to_string(&log).unwrap();
+        assert!(calls.contains("flatpak-spawn --host --directory="), "{calls}");
+        assert!(calls.contains("--env=STEAM_COMPAT_DATA_PATH="), "{calls}");
+        assert!(target5.join("bin/Game.exe").is_file());
+
+        let _ = std::fs::remove_dir_all(&home);
+    }
+}
+

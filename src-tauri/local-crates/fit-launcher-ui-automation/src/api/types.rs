@@ -372,15 +372,98 @@ impl InstallationJob {
             }
         }
 
-        #[cfg(not(target_os = "windows"))]
+        #[cfg(target_os = "linux")]
         {
-            use tracing::info;
+            return self.proton_installation(app_handle, id).await;
+        }
 
-            info!("Automated setup installation is not supported on this platform");
+        #[cfg(not(any(target_os = "windows", target_os = "linux")))]
+        {
             return Err(InstallationError::IOError(
                 "Automated setup installation is not supported on this platform".to_string(),
             ));
         }
+    }
+
+    /// Linux / SteamOS: install through Proton, emitting the same events as the
+    /// Windows controller so the frontend's Library + Add-to-Steam flow runs.
+    #[cfg(target_os = "linux")]
+    async fn proton_installation(
+        &self,
+        app_handle: tauri::AppHandle,
+        id: Uuid,
+    ) -> Result<(), crate::InstallationError> {
+        use crate::proton_install;
+        use tauri::Emitter;
+        use tracing::info;
+
+        let setup_path = self.setup_executable_path();
+        if !setup_path.is_file() {
+            return Err(InstallationError::IOError(format!(
+                "Setup executable not found: {}",
+                setup_path.display()
+            )));
+        }
+        // Same layout as Windows: <install folder>/<slug>
+        let slug = extract_slug(&self.game.href);
+        let install_folder = self.path.parent().unwrap_or(&self.path);
+        let install_path = install_folder.join(&slug);
+        let job_id = id.to_string();
+
+        let _turn = proton_install::INSTALL_LOCK.lock().await;
+        let _ = app_handle.emit(
+            "setup::hook::started",
+            serde_json::json!({ "id": job_id, "download_id": self.download_id, "success": true }),
+        );
+        let _ = app_handle.emit("setup::progress::title", &self.game.title);
+        info!("Proton install: {} -> {}", setup_path.display(), install_path.display());
+
+        let (setup, target, cancel, app) = (
+            setup_path.clone(),
+            install_path.clone(),
+            self.cancel_emitter.clone(),
+            app_handle.clone(),
+        );
+        let result = tokio::task::spawn_blocking(move || {
+            let mut last = 0u64;
+            proton_install::install(&setup, &target, &cancel, &mut |phase, elapsed| {
+                let secs = elapsed.as_secs();
+                if secs >= last + 2 {
+                    last = secs;
+                    let _ = app.emit(
+                        "setup::progress::phase",
+                        format!("{phase}… {}m {:02}s", secs / 60, secs % 60),
+                    );
+                }
+            })
+        })
+        .await
+        .unwrap_or_else(|e| Err(format!("installer task failed: {e}")));
+
+        let success = result.is_ok();
+        match &result {
+            Ok(()) => {
+                let _ = app_handle.emit("setup::progress::finished", install_path.to_string_lossy());
+                if let Some(rel) = self.find_main_executable().await {
+                    let exe = install_path.join(rel.replace('\\', "/"));
+                    let _ = app_handle.emit("setup::progress::executable", exe.to_string_lossy());
+                }
+            }
+            Err(msg) => {
+                let _ = app_handle.emit("setup::progress::error", msg);
+            }
+        }
+        let _ = app_handle.emit(
+            "setup::hook::stopped",
+            serde_json::json!({
+                "id": job_id,
+                "download_id": self.download_id,
+                "success": success,
+                "install_path": success.then(|| install_path.to_string_lossy().to_string()),
+                "download_path": setup_path.parent(),
+            }),
+        );
+        result.map_err(InstallationError::IOError)
     }
 
     pub async fn clean_parts(&self) -> Result<(), crate::InstallationError> {
@@ -406,9 +489,15 @@ impl InstallationJob {
             }
         }
 
+        // Linux: remove the downloaded setup files after a successful install,
+        // like Windows does (the success handler calls this).
         #[cfg(not(target_os = "windows"))]
         {
-            Ok(())
+            match tokio::fs::remove_dir_all(&self.path).await {
+                Ok(()) => Ok(()),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+                Err(e) => Err(InstallationError::IOError(e.to_string())),
+            }
         }
     }
 }

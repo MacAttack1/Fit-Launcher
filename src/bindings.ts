@@ -756,16 +756,40 @@ async startExecutable(path: string) : Promise<Result<null, string>> {
 }
 },
 /**
- * Add a game to Steam as a non-Steam shortcut for every Steam account on
- * this machine, with its cover as library artwork.
+ * Add a game to Steam as a non-Steam shortcut for every Steam account on this
+ * machine, with library artwork from the Steam store (cover, banner, logo).
+ * On Linux, Windows games are set to run with Proton.
+ * 
+ * Steam only reads (and overwrites) its shortcut and Proton settings while it
+ * starts and exits, so with `restart_steam` a running Steam is closed first,
+ * the files are written, and Steam is started again.
  */
-async steamAddShortcut(name: string, exePath: string, startDir: string | null, imageUrl: string | null) : Promise<Result<SteamShortcutResult, string>> {
+async steamAddShortcut(name: string, exePath: string, startDir: string | null, imageUrl: string | null, restartSteam: boolean) : Promise<Result<SteamShortcutResult, string>> {
     try {
-    return { data: await TAURI_INVOKE("steam_add_shortcut", { exePath, imageUrl, name, startDir }), status: "ok" };
+    return { data: await TAURI_INVOKE("steam_add_shortcut", { exePath, imageUrl, name, restartSteam, startDir }), status: "ok" };
 } catch (e) {
     if(e instanceof Error) throw e;
     else return { error: e  as any, status: "error" };
 }
+},
+/**
+ * Fetch Steam store artwork for every non-Steam game that's missing some,
+ * including games added to Steam by hand. Existing artwork is never replaced.
+ * Steam shows the new images after it restarts.
+ */
+async steamFetchArtwork() : Promise<Result<SteamArtworkResult, string>> {
+    try {
+    return { data: await TAURI_INVOKE("steam_fetch_artwork"), status: "ok" };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { error: e  as any, status: "error" };
+}
+},
+/**
+ * Lets the UI decide whether to offer a Steam restart before adding games.
+ */
+async steamStatus() : Promise<SteamStatus> {
+    return await TAURI_INVOKE("steam_status");
 },
 async stopGetGamesImages() : Promise<void> {
     await TAURI_INVOKE("stop_get_games_images");
@@ -971,6 +995,19 @@ export type Rating = { id: number; val: number; user_val: number }
 export type ScrapingError = { type: "articleNotFound"; data: string } | { type: "reqwestError"; data: string } | { type: "selectorError"; data: string } | { type: "jsonError"; data: string } | { type: "generalError"; data: string } | { type: "emptySearchCatalog"; data: string } | { type: "httpStatusCodeError"; data: string } | { type: "ddsGuardError"; data: string } | { type: "timeoutError"; data: string } | { type: "ioerror"; data: string } | { type: "windowError"; data: string } | { type: "cookieError"; data: string } | { type: "urlParseError"; data: string } | { type: "regexError"; data: string } | { type: "semaphoreError"; data: string } | { type: "urlEncoder"; data: string }
 export type SearchResult = { slug: string; title: string; href: string; img: string | null }
 export type SettingsConfigurationError = { message: string }
+export type SteamArtworkResult = { 
+/**
+ * Non-Steam games that got new artwork.
+ */
+updated: number; 
+/**
+ * Non-Steam games checked.
+ */
+checked: number; 
+/**
+ * Names that had no match on the Steam store.
+ */
+not_found: string[] }
 export type SteamShortcutResult = { 
 /**
  * Number of Steam accounts the game was newly added to.
@@ -981,9 +1018,23 @@ added: number;
  */
 already_present: number; 
 /**
- * Steam must be restarted before new shortcuts appear.
+ * Steam is still running with the old list: it must be restarted before
+ * the game (and its Proton setting) appears.
  */
-steam_running: boolean }
+steam_running: boolean; 
+/**
+ * Steam was restarted to pick the game up.
+ */
+restarted: boolean; 
+/**
+ * Artwork images saved (cover, hero, logo, header).
+ */
+artwork: number }
+export type SteamStatus = { running: boolean; 
+/**
+ * SteamOS Game Mode: Steam can't be restarted from here.
+ */
+game_mode: boolean }
 export type TorrentApiError = { ApiConfigError: string } | "ConfigRetrievalError" | "AdminModeError" | { Aria2StartupError: string } | { ConfigurationError: string } | { InitError: string } | { IOError: string } | "LibrqbitError" | "MetadataError" | "TorrentNotFound" | "InvalidMagnet" | "UnexpectedTorrentState" | "ConfigChangeDuringDownload"
 export type TorrentExternInfo = { title: string; img: string; desc: string; magnetlink: string; href: string; tag: string }
 export type TorrentJob = { torrent_bytes: number[]; file_indices: number[]; torrent_files: FileInfo[]; info_hash: string; magnet: string }

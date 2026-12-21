@@ -1,4 +1,5 @@
 import { message } from "@tauri-apps/plugin-dialog";
+import { addGameToSteam } from "../../helpers/steam";
 import { DownloadSettingsApi, GlobalSettingsApi } from "../settings/api";
 import { commands, ExclusionCleanupPolicy, Job, Result } from "../../bindings";
 import { listen, emit } from "@tauri-apps/api/event";
@@ -184,20 +185,10 @@ class InstallerService {
   }
 
   // Add an installed game to Steam as a non-Steam shortcut (never blocks the install flow)
+  // Add an installed game to Steam (never blocks the install flow)
   async addToSteam(title: string, exePath: string, img?: string) {
     try {
-      const res = await commands.steamAddShortcut(title, exePath, null, img || null);
-      if (res.status === "error") {
-        console.warn("[Installer] Could not add to Steam:", res.error);
-        return;
-      }
-      console.log("[Installer] Steam shortcut:", title, res.data);
-      if (res.data.added > 0 && res.data.steam_running) {
-        void message(
-          `${title} was added to your Steam library. Restart Steam to see it.`,
-          { title: "Fit Launcher", kind: "info" }
-        );
-      }
+      await addGameToSteam(title, exePath, img);
     } catch (err) {
       console.warn("[Installer] Could not add to Steam:", err);
     }

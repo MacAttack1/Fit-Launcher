@@ -1,7 +1,7 @@
 import { createResource, createSignal, For, Show } from "solid-js";
 import { showError } from "../../../helpers/error";
 import { Play, Settings, Info, Trash2, BookmarkPlus, Gamepad2 } from "lucide-solid";
-import { message } from "@tauri-apps/plugin-dialog";
+import { addGameToSteam } from "../../../helpers/steam";
 import { DownloadedGame, Game, ExecutableInfo, commands } from "../../../bindings";
 import { LibraryApi } from "../../../api/library/api";
 import createBasicChoicePopup from "../../../Pop-Ups/Basic-Choice-PopUp/Basic-Choice-PopUp";
@@ -156,21 +156,7 @@ export default function GameDownloadedItem(props: {
 
   async function addToSteam(game: DownloadedGame) {
     try {
-      const res = await commands.steamAddShortcut(
-        game.title,
-        game.executable_info.executable_path,
-        null,
-        game.img || null
-      );
-      if (res.status === "error") {
-        await showError(res.error, "Add to Steam");
-        return;
-      }
-      const { added, steam_running } = res.data;
-      const text = added > 0
-        ? `${game.title} was added to your Steam library.${steam_running ? " Restart Steam to see it." : ""}`
-        : `${game.title} is already in your Steam library.`;
-      await message(text, { title: "Fit Launcher", kind: "info" });
+      await addGameToSteam(game.title, game.executable_info.executable_path, game.img);
     } catch (err) {
       await showError(err, "Add to Steam");
     }

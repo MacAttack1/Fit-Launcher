@@ -1,15 +1,26 @@
-import { Show } from "solid-js";
+import { Show, createSignal } from "solid-js";
 import { SettingsSectionProps } from "../../../../../types/settings/types";
 import { InstallationSettings } from "../../../../../bindings";
 import PageGroup from "../../Components/PageGroup";
 import LoadingPage from "../../../../LoadingPage-01/LoadingPage";
 import LabelCheckboxSettings from "../../Components/UI/LabelCheckbox/LabelCheckbox";
+import LabelButtonSettings from "../../Components/UI/LabelButton/LabelButton";
+import { fetchSteamArtwork } from "../../../../../helpers/steam";
 
 /**
  * Installation settings component.
  * Following SolidJS best practices: props accessed as props.X, not destructured.
  */
 export default function InstallSettingsPart(props: SettingsSectionProps<InstallationSettings>) {
+    const [fetchingArt, setFetchingArt] = createSignal(false);
+    const getArtwork = async () => {
+        setFetchingArt(true);
+        try {
+            await fetchSteamArtwork();
+        } finally {
+            setFetchingArt(false);
+        }
+    };
     return (
         <Show when={props.settings} fallback={<LoadingPage />}>
             <PageGroup title="Installation Settings">
@@ -27,9 +38,16 @@ export default function InstallSettingsPart(props: SettingsSectionProps<Installa
                 />
                 <LabelCheckboxSettings
                     text="Add to Steam after install"
-                    typeText="Adds each installed game to your Steam library with its cover art (restart Steam to see it)"
+                    typeText="Adds each installed game to your Steam library with artwork (and Proton on SteamOS)"
                     checked={props.settings().add_to_steam ?? true}
                     action={() => props.handleSwitchCheckChange?.("installation_settings.add_to_steam")}
+                />
+                <LabelButtonSettings
+                    text="Steam artwork for non-Steam games"
+                    typeText="Downloads cover, banner and logo from the Steam store for non-Steam games missing them, including ones you added by hand"
+                    buttonLabel={fetchingArt() ? "Fetching..." : "Get artwork"}
+                    disabled={fetchingArt()}
+                    action={getArtwork}
                 />
                 <LabelCheckboxSettings
                     text="Enable 2GB Limit for installation"

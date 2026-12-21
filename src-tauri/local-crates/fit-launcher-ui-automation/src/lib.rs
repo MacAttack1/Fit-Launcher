@@ -12,6 +12,8 @@ pub mod extraction;
 pub mod defender;
 
 pub mod mighty_commands;
+#[cfg(target_os = "linux")]
+pub mod proton_install;
 pub mod process_utils;
 use std::time::Duration;
 

@@ -227,6 +227,27 @@ fn user_config_dirs() -> Vec<PathBuf> {
     dirs
 }
 
+/// Run a command on the host system (outside the Flatpak sandbox when in one).
+#[cfg(not(windows))]
+fn host(program: &str) -> std::process::Command {
+    if std::env::var_os("FLATPAK_ID").is_some() {
+        let mut c = std::process::Command::new("flatpak-spawn");
+        c.args(["--host", program]);
+        c
+    } else {
+        std::process::Command::new(program)
+    }
+}
+
+#[cfg(not(windows))]
+fn host_running(name: &str) -> bool {
+    host("pgrep")
+        .args(["-x", name])
+        .output()
+        .map(|o| o.status.success())
+        .unwrap_or(false)
+}
+
 fn steam_is_running() -> bool {
     #[cfg(windows)]
     {
@@ -238,17 +259,74 @@ fn steam_is_running() -> bool {
     }
     #[cfg(not(windows))]
     {
-        let seen = std::process::Command::new("pgrep")
-            .args(["-x", "steam"])
-            .output()
-            .map(|o| o.status.success())
-            .unwrap_or(false);
-        // Inside the Flatpak we can't see host processes; Steam's pid file is
-        // the best hint (better to suggest a restart than to stay silent).
-        seen || (std::env::var_os("FLATPAK_ID").is_some()
-            && directories::BaseDirs::new()
-                .map(|b| b.home_dir().join(".steam/steam.pid").exists())
-                .unwrap_or(false))
+        host_running("steam")
+    }
+}
+
+/// SteamOS Game Mode: Steam is run (and restarted) by the gamescope session.
+fn in_game_mode() -> bool {
+    #[cfg(windows)]
+    {
+        false
+    }
+    #[cfg(not(windows))]
+    {
+        host_running("gamescope") || host_running("gamescope-session")
+    }
+}
+
+/// Ask Steam to exit and wait (up to ~45s) until it has.
+fn steam_shutdown() -> bool {
+    #[cfg(windows)]
+    let sent = steam_roots()
+        .into_iter()
+        .map(|r| r.join("steam.exe"))
+        .find(|p| p.is_file())
+        .map(|exe| std::process::Command::new(exe).arg("-shutdown").spawn().is_ok())
+        .unwrap_or(false);
+    #[cfg(not(windows))]
+    let sent = host("steam").arg("-shutdown").spawn().is_ok();
+    if !sent {
+        return false;
+    }
+    for _ in 0..90 {
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        if !steam_is_running() {
+            // let Steam finish writing its files
+            std::thread::sleep(std::time::Duration::from_secs(2));
+            return true;
+        }
+    }
+    warn!("Steam didn't exit within 45s");
+    false
+}
+
+fn steam_start() {
+    #[cfg(windows)]
+    if let Some(exe) = steam_roots().into_iter().map(|r| r.join("steam.exe")).find(|p| p.is_file()) {
+        let _ = std::process::Command::new(exe).spawn();
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = host("sh").args(["-c", "setsid steam >/dev/null 2>&1 &"]).status();
+    }
+}
+
+#[derive(Debug, Serialize, Type)]
+pub struct SteamStatus {
+    pub running: bool,
+    /// SteamOS Game Mode: Steam can't be restarted from here.
+    pub game_mode: bool,
+}
+
+/// Lets the UI decide whether to offer a Steam restart before adding games.
+#[tauri::command]
+#[specta]
+pub fn steam_status() -> SteamStatus {
+    let running = steam_is_running();
+    SteamStatus {
+        running,
+        game_mode: running && in_game_mode(),
     }
 }
 
@@ -383,42 +461,28 @@ fn set_proton(config_dir: &Path, appid: u32) {
     }
 }
 
-async fn save_cover(grid_dir: &Path, appid: u32, image_url: &str) {
-    if image_url.is_empty() {
-        return;
-    }
-    let ext = if image_url.to_lowercase().contains(".png") { "png" } else { "jpg" };
-    let target = grid_dir.join(format!("{appid}p.{ext}"));
-    if target.exists() {
-        return;
-    }
-    let bytes = match reqwest::get(image_url).await {
-        Ok(r) if r.status().is_success() => match r.bytes().await {
-            Ok(b) => b,
-            Err(e) => return warn!("Cover download failed: {e}"),
-        },
-        Ok(r) => return warn!("Cover download returned {}", r.status()),
-        Err(e) => return warn!("Cover download failed: {e}"),
-    };
-    if fs::create_dir_all(grid_dir).is_ok() {
-        if let Err(e) = fs::write(&target, &bytes) {
-            warn!("Could not save Steam cover: {e}");
-        }
-    }
-}
-
 #[derive(Debug, Serialize, Type)]
 pub struct SteamShortcutResult {
     /// Number of Steam accounts the game was newly added to.
     pub added: u32,
     /// Number of Steam accounts that already had it.
     pub already_present: u32,
-    /// Steam must be restarted before new shortcuts appear.
+    /// Steam is still running with the old list: it must be restarted before
+    /// the game (and its Proton setting) appears.
     pub steam_running: bool,
+    /// Steam was restarted to pick the game up.
+    pub restarted: bool,
+    /// Artwork images saved (cover, hero, logo, header).
+    pub artwork: u32,
 }
 
-/// Add a game to Steam as a non-Steam shortcut for every Steam account on
-/// this machine, with its cover as library artwork.
+/// Add a game to Steam as a non-Steam shortcut for every Steam account on this
+/// machine, with library artwork from the Steam store (cover, banner, logo).
+/// On Linux, Windows games are set to run with Proton.
+///
+/// Steam only reads (and overwrites) its shortcut and Proton settings while it
+/// starts and exits, so with `restart_steam` a running Steam is closed first,
+/// the files are written, and Steam is started again.
 #[tauri::command]
 #[specta]
 pub async fn steam_add_shortcut(
@@ -426,6 +490,7 @@ pub async fn steam_add_shortcut(
     exe_path: String,
     start_dir: Option<String>,
     image_url: Option<String>,
+    restart_steam: bool,
 ) -> Result<SteamShortcutResult, String> {
     let exe = exe_path.trim().trim_matches('"').to_string();
     if exe.is_empty() || !Path::new(&exe).is_file() {
@@ -441,10 +506,19 @@ pub async fn steam_add_shortcut(
         return Err("Steam isn't installed, or hasn't been signed into yet".into());
     }
 
+    // Download artwork before touching Steam, so it's closed as briefly as possible.
+    let art = crate::steam_art::fetch(&name, image_url.as_deref()).await;
+
+    let was_running = steam_is_running();
+    let restart = restart_steam && was_running && !in_game_mode();
+    let shut_down = restart && tauri::async_runtime::spawn_blocking(steam_shutdown).await.unwrap_or(false);
+
     let mut result = SteamShortcutResult {
         added: 0,
         already_present: 0,
-        steam_running: steam_is_running(),
+        steam_running: was_running && !shut_down,
+        restarted: shut_down,
+        artwork: 0,
     };
 
     for cfg in configs {
@@ -461,18 +535,85 @@ pub async fn steam_add_shortcut(
                 if exe.to_lowercase().ends_with(".exe") {
                     set_proton(&cfg, appid);
                 }
-                if let Some(url) = image_url.as_deref() {
-                    save_cover(&cfg.join("grid"), appid, url).await;
-                }
+                result.artwork += crate::steam_art::write(&cfg.join("grid"), appid, &art) as u32;
             }
             Err(e) => warn!("Could not update {}: {e}", vdf.display()),
         }
     }
 
+    if shut_down {
+        tauri::async_runtime::spawn_blocking(steam_start).await.ok();
+    }
     if result.added == 0 && result.already_present == 0 {
         return Err("Could not update Steam's shortcuts file".into());
     }
     Ok(result)
+}
+
+/// Every non-Steam shortcut in every Steam account: (grid dir, appid, name).
+fn all_shortcuts() -> Vec<(PathBuf, u32, String)> {
+    let mut out = vec![];
+    for cfg in user_config_dirs() {
+        let Ok(bytes) = fs::read(cfg.join("shortcuts.vdf")) else {
+            continue;
+        };
+        let Ok(root) = parse_vdf(&bytes) else {
+            continue;
+        };
+        let Some(Node::Map(list)) = get(&root, "shortcuts") else {
+            continue;
+        };
+        for (_, entry) in list {
+            if let Node::Map(fields) = entry
+                && let (Some(Node::Int(appid)), Some(Node::Str(name))) =
+                    (get(fields, "appid"), get(fields, "AppName"))
+            {
+                out.push((cfg.join("grid"), *appid, name.clone()));
+            }
+        }
+    }
+    out
+}
+
+#[derive(Debug, Serialize, Type)]
+pub struct SteamArtworkResult {
+    /// Non-Steam games that got new artwork.
+    pub updated: u32,
+    /// Non-Steam games checked.
+    pub checked: u32,
+    /// Names that had no match on the Steam store.
+    pub not_found: Vec<String>,
+}
+
+/// Fetch Steam store artwork for every non-Steam game that's missing some,
+/// including games added to Steam by hand. Existing artwork is never replaced.
+/// Steam shows the new images after it restarts.
+#[tauri::command]
+#[specta]
+pub async fn steam_fetch_artwork() -> Result<SteamArtworkResult, String> {
+    let shortcuts = all_shortcuts();
+    if shortcuts.is_empty() {
+        return Err("No non-Steam games found in Steam".into());
+    }
+    let mut res = SteamArtworkResult { updated: 0, checked: 0, not_found: vec![] };
+    for (grid, appid, name) in shortcuts {
+        res.checked += 1;
+        if crate::steam_art::Kind::ALL
+            .iter()
+            .all(|k| crate::steam_art::has_art(&grid, appid, *k))
+        {
+            continue;
+        }
+        let art = crate::steam_art::fetch(&name, None).await;
+        if art.steam_appid.is_none() {
+            res.not_found.push(name);
+            continue;
+        }
+        if crate::steam_art::write(&grid, appid, &art) > 0 {
+            res.updated += 1;
+        }
+    }
+    Ok(res)
 }
 
 #[cfg(test)]
@@ -553,4 +694,60 @@ mod tests {
         assert!(text.contains("proton_experimental"));
         let _ = fs::remove_dir_all(&root);
     }
+
+    /// Fake running Steam: `steam -shutdown` makes it exit after a second,
+    /// `steam` starts it; the log records the order of events.
+    #[cfg(not(windows))]
+    #[test]
+    fn restarts_steam_around_writing_shortcuts() {
+        use std::os::unix::fs::PermissionsExt;
+        let home = std::env::temp_dir().join(format!("fl-steam-restart-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&home);
+        let steam = home.join(".local/share/Steam");
+        let cfg = steam.join("userdata/12345/config");
+        fs::create_dir_all(&cfg).unwrap();
+        fs::create_dir_all(steam.join("config")).unwrap();
+        fs::write(steam.join("config/config.vdf"), "\"InstallConfigStore\"\n{\n\t\"CompatToolMapping\"\n\t{\n\t}\n}\n").unwrap();
+        let game = home.join("Games/hades/Hades.exe");
+        fs::create_dir_all(game.parent().unwrap()).unwrap();
+        fs::write(&game, b"MZ").unwrap();
+
+        let bin = home.join("bin");
+        fs::create_dir_all(&bin).unwrap();
+        let (state, log) = (home.join("steam.running"), home.join("events.log"));
+        let exec = |name: &str, body: String| {
+            let p = bin.join(name);
+            fs::write(&p, body).unwrap();
+            fs::set_permissions(&p, fs::Permissions::from_mode(0o755)).unwrap();
+        };
+        exec("pgrep", format!("#!/bin/sh\n[ \"$2\" = steam ] && [ -f {st} ] && exit 0\nexit 1\n", st = state.display()));
+        exec("steam", format!(
+            "#!/bin/sh\nif [ \"$1\" = -shutdown ]; then printf 'shutdown-requested\\n' >> {log}; (sleep 1; rm -f {st}; printf 'steam-exited vdf=%s\\n' \"$(test -f {vdf} && echo yes || echo no)\" >> {log}) & exit 0; fi\ntouch {st}; printf 'steam-started vdf=%s\\n' \"$(test -f {vdf} && echo yes || echo no)\" >> {log}\n",
+            log = log.display(), st = state.display(), vdf = cfg.join("shortcuts.vdf").display()));
+        fs::write(&state, "").unwrap();
+
+        let old_path = std::env::var("PATH").unwrap_or_default();
+        // SAFETY: test-only; owns HOME/PATH while it runs
+        unsafe {
+            std::env::set_var("HOME", &home);
+            std::env::set_var("PATH", format!("{}:{old_path}", bin.display()));
+        }
+        assert!(steam_status().running);
+        let res = tauri::async_runtime::block_on(steam_add_shortcut(
+            "Hades".into(), game.display().to_string(), None, None, true,
+        ));
+        // `setsid steam ... &` is detached; give it a moment to log
+        std::thread::sleep(std::time::Duration::from_millis(800));
+        unsafe { std::env::set_var("PATH", old_path) };
+
+        let res = res.expect("add shortcut");
+        assert_eq!((res.added, res.restarted, res.steam_running), (1, true, false), "{res:?}");
+        let events = fs::read_to_string(&log).unwrap();
+        // Steam exits BEFORE shortcuts.vdf exists, and is started AFTER it's written
+        assert_eq!(events.lines().collect::<Vec<_>>(), ["shutdown-requested", "steam-exited vdf=no", "steam-started vdf=yes"], "{events}");
+        let config = fs::read_to_string(steam.join("config/config.vdf")).unwrap();
+        assert!(config.contains("proton_experimental"), "{config}");
+        let _ = fs::remove_dir_all(&home);
+    }
 }
+
