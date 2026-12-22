@@ -94,11 +94,54 @@ fn proton_rank(name: &str) -> (u8, Vec<u32>) {
     }
 }
 
+/// Value of `"key" "value"` lines in a Valve text file (first match).
+fn vdf_value(text: &str, key: &str) -> Option<String> {
+    text.lines().find_map(|line| {
+        let mut parts = line.split('"').filter(|s| !s.trim().is_empty());
+        (parts.next() == Some(key)).then(|| parts.next().map(str::to_string)).flatten()
+    })
+}
+
+/// The Steam Linux Runtime this Proton runs inside, found the way Steam does
+/// it: Proton's toolmanifest.vdf names the runtime's app id, whose
+/// appmanifest gives its folder. Falls back to any SteamLinuxRuntime folder.
+fn find_runtime(proton_dir: &Path, libs: &[PathBuf]) -> Option<PathBuf> {
+    let manifest = std::fs::read_to_string(proton_dir.join("toolmanifest.vdf")).unwrap_or_default();
+    if let Some(appid) = vdf_value(&manifest, "require_tool_appid") {
+        for lib in libs {
+            let acf = lib.join(format!("steamapps/appmanifest_{appid}.acf"));
+            let Ok(text) = std::fs::read_to_string(&acf) else { continue };
+            if let Some(dir) = vdf_value(&text, "installdir") {
+                let entry = lib.join("steamapps/common").join(dir).join("_v2-entry-point");
+                if entry.is_file() {
+                    return Some(entry);
+                }
+            }
+        }
+        warn!(
+            "proton: {} needs the Steam Linux Runtime (app {appid}), which isn't installed",
+            proton_dir.display()
+        );
+    }
+    // Fallback: by folder name, sniper first.
+    let mut found: Vec<PathBuf> = libs
+        .iter()
+        .filter_map(|lib| std::fs::read_dir(lib.join("steamapps/common")).ok())
+        .flat_map(|rd| rd.flatten().map(|e| e.path()))
+        .filter(|p| {
+            p.file_name().is_some_and(|n| n.to_string_lossy().starts_with("SteamLinuxRuntime"))
+                && p.join("_v2-entry-point").is_file()
+        })
+        .collect();
+    found.sort_by_key(|p| !p.to_string_lossy().ends_with("_sniper"));
+    found.into_iter().next().map(|p| p.join("_v2-entry-point"))
+}
+
 pub fn find_proton() -> Option<ProtonSetup> {
     for root in steam_roots() {
         let mut candidates: Vec<(String, PathBuf)> = Vec::new();
-        let mut runtime_entry = None;
-        for lib in library_folders(&root) {
+        let libs = library_folders(&root);
+        for lib in &libs {
             let common = lib.join("steamapps/common");
             if let Ok(entries) = std::fs::read_dir(&common) {
                 for e in entries.flatten() {
@@ -107,10 +150,6 @@ pub fn find_proton() -> Option<ProtonSetup> {
                         candidates.push((name, e.path()));
                     }
                 }
-            }
-            let entry = common.join("SteamLinuxRuntime_sniper/_v2-entry-point");
-            if runtime_entry.is_none() && entry.is_file() {
-                runtime_entry = Some(entry);
             }
         }
         if let Ok(entries) = std::fs::read_dir(root.join("compatibilitytools.d")) {
@@ -122,7 +161,12 @@ pub fn find_proton() -> Option<ProtonSetup> {
         }
         candidates.sort_by(|a, b| proton_rank(&b.0).cmp(&proton_rank(&a.0)));
         if let Some((name, dir)) = candidates.into_iter().next() {
-            info!("proton: using {name} at {}", dir.display());
+            let runtime_entry = find_runtime(&dir, &libs);
+            info!(
+                "proton: using {name} at {}, runtime: {:?}",
+                dir.display(),
+                runtime_entry
+            );
             return Some(ProtonSetup {
                 steam_root: root,
                 proton_dir: dir,
@@ -301,7 +345,43 @@ pub struct Progress<'a> {
     pub idle: Option<Duration>,
 }
 
-/// Run one installer pass and wait. Returns the exit code.
+/// When to decide a silent installer is stuck.
+#[derive(Clone, Copy)]
+pub struct Watchdog {
+    /// How often folder sizes are measured.
+    pub measure_every: Duration,
+    /// No new data for this long: stuck.
+    pub stall_after: Duration,
+    /// No new data for this long while Wine reports a stuck lock: stuck.
+    pub deadlock_after: Duration,
+}
+
+impl Default for Watchdog {
+    fn default() -> Self {
+        Self {
+            measure_every: Duration::from_secs(10),
+            stall_after: Duration::from_secs(25 * 60),
+            deadlock_after: Duration::from_secs(5 * 60),
+        }
+    }
+}
+
+enum PassEnd {
+    Exited(i32),
+    /// Killed by the watchdog: no progress.
+    Stalled,
+}
+
+/// Wine prints this every minute while a thread waits on a lock that will
+/// never be released (seen with FitGirl unpackers hanging under Proton).
+const WINE_DEADLOCK: &str = "RtlpWaitForCriticalSection";
+
+/// Where the installer may unpack before moving files into the game folder.
+fn installer_temp() -> PathBuf {
+    installer_prefix().join("pfx/drive_c/users/steamuser/AppData/Local/Temp")
+}
+
+/// Run one installer pass and wait.
 fn run_pass(
     px: &ProtonSetup,
     setup: &Path,
@@ -309,9 +389,10 @@ fn run_pass(
     install_dir: &Path,
     log: &Path,
     phase: &str,
+    watchdog: Option<&Watchdog>,
     cancel: &tokio_util::sync::CancellationToken,
     tick: &mut dyn FnMut(&Progress),
-) -> Result<i32, String> {
+) -> Result<PassEnd, String> {
     let mut cmd = build_command(px, setup, args, install_dir, log)?;
     info!("proton: running {cmd:?}");
     note(log, &format!("{phase}: running {cmd:?}"));
@@ -322,7 +403,8 @@ fn run_pass(
     let started = Instant::now();
     let mut last_measure: Option<Instant> = None;
     let mut last_note = Instant::now();
-    let (mut size, mut grew_at, mut grew_size) = (0u64, Instant::now(), 0u64);
+    let measure_every = watchdog.map_or(Duration::from_secs(10), |w| w.measure_every);
+    let (mut size, mut grew_at, mut activity) = (0u64, Instant::now(), 0u64);
     let status = loop {
         if cancel.is_cancelled() {
             let _ = child.kill();
@@ -339,15 +421,36 @@ fn run_pass(
         std::thread::sleep(Duration::from_millis(500));
 
         // Walking a big game folder isn't free: measure every 10s.
-        if last_measure.is_none_or(|t| t.elapsed() >= Duration::from_secs(10)) {
+        let mut measured = false;
+        if last_measure.is_none_or(|t| t.elapsed() >= measure_every) {
             last_measure = Some(Instant::now());
+            measured = true;
             size = dir_size(install_dir);
-            if size != grew_size {
-                grew_size = size;
+            // unpacking into the installer's temp folder counts as progress too
+            let now = size.wrapping_add(dir_size(&installer_temp()));
+            if now != activity {
+                activity = now;
                 grew_at = Instant::now();
             }
         }
         let idle = grew_at.elapsed();
+
+        if let (Some(w), true) = (watchdog, measured) {
+            let deadlocked = idle >= w.deadlock_after
+                && tail(log, 6).is_some_and(|t| t.contains(WINE_DEADLOCK));
+            if deadlocked || idle >= w.stall_after {
+                note(log, &format!(
+                    "{phase}: stuck: no new data for {}{}. Stopping the installer.",
+                    fmt_elapsed(idle),
+                    if deadlocked { " and Wine reports a deadlock" } else { "" }
+                ));
+                warn!("proton: installer stalled ({}), killing it", fmt_elapsed(idle));
+                let _ = child.kill();
+                kill_prefix(px);
+                let _ = child.wait();
+                return Ok(PassEnd::Stalled);
+            }
+        }
         if last_note.elapsed() >= Duration::from_secs(30) {
             last_note = Instant::now();
             note(log, &format!(
@@ -381,7 +484,7 @@ fn run_pass(
             tail(log, 30).unwrap_or_default()
         );
     }
-    Ok(code)
+    Ok(PassEnd::Exited(code))
 }
 
 /// Install `setup` into `install_dir` with Proton: silently first; if that
@@ -393,6 +496,17 @@ pub fn install(
     setup: &Path,
     install_dir: &Path,
     log: &Path,
+    cancel: &tokio_util::sync::CancellationToken,
+    tick: &mut dyn FnMut(&Progress),
+) -> Result<(), String> {
+    install_with(setup, install_dir, log, &Watchdog::default(), cancel, tick)
+}
+
+pub fn install_with(
+    setup: &Path,
+    install_dir: &Path,
+    log: &Path,
+    watchdog: &Watchdog,
     cancel: &tokio_util::sync::CancellationToken,
     tick: &mut dyn FnMut(&Progress),
 ) -> Result<(), String> {
@@ -412,26 +526,42 @@ pub fn install(
     note(log, &format!("Installer: {}", setup.display()));
     note(log, &format!("Installing to: {}", install_dir.display()));
     note(log, &format!("Proton: {}", px.proton_dir.display()));
+    note(log, &match &px.runtime_entry {
+        Some(r) => format!("Steam Linux Runtime: {}", r.display()),
+        None => "Steam Linux Runtime: not found (running Proton without it). \
+                 If installs hang, install \"Steam Linux Runtime 3.0 (sniper)\" in Steam > Library > Tools."
+            .to_string(),
+    });
     note(log, &format!("Installer's own log: {}", setup_log.display()));
 
-    let code = run_pass(
+    let silent = run_pass(
         &px,
         setup,
         &silent_args(install_dir, &setup_log),
         install_dir,
         log,
         "Installing with Proton",
+        Some(watchdog),
         cancel,
         tick,
     )?;
-    if code == 0 && dir_has_exe(install_dir) {
-        note(log, "Done: game installed.");
-        return Ok(());
+    match silent {
+        PassEnd::Exited(0) if dir_has_exe(install_dir) => {
+            note(log, "Done: game installed.");
+            return Ok(());
+        }
+        PassEnd::Exited(code) => {
+            warn!("proton: silent install gave exit {code}, game present: {}", dir_has_exe(install_dir));
+            note(log, &format!(
+                "Silent install didn't produce a game (exit code {code}). Showing the installer window."
+            ));
+        }
+        PassEnd::Stalled => note(
+            log,
+            "Silent install got stuck. Showing the installer window instead; if the \
+             installer offers \"Limit installer to 2 GB of RAM usage\", tick it.",
+        ),
     }
-    warn!("proton: silent install gave exit {code}, game present: {}", dir_has_exe(install_dir));
-    note(log, &format!(
-        "Silent install didn't produce a game (exit code {code}). Showing the installer window."
-    ));
 
     // Show the installer so it can be completed by hand, folder preset.
     let interactive = vec![
@@ -439,16 +569,21 @@ pub fn install(
         format!("/DIR={}", wine_path(install_dir)),
         format!("/LOG={}", wine_path(&setup_log)),
     ];
-    let code = run_pass(
+    // No watchdog here: the window may be waiting on the player.
+    let code = match run_pass(
         &px,
         setup,
         &interactive,
         install_dir,
         log,
         "Finish the installer window to continue",
+        None,
         cancel,
         tick,
-    )?;
+    )? {
+        PassEnd::Exited(c) => c,
+        PassEnd::Stalled => -1,
+    };
     if dir_has_exe(install_dir) {
         note(log, "Done: game installed.");
         Ok(())
@@ -510,6 +645,38 @@ mod tests {
         let _ = std::fs::remove_dir_all(&home);
     }
 
+    #[test]
+    fn finds_runtime_from_toolmanifest() {
+        let home = std::env::temp_dir().join(format!("fl-rt-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        let steam = home.join("Steam");
+        let sd = home.join("sd");
+        let proton = steam.join("steamapps/common/Proton - Experimental");
+        std::fs::create_dir_all(&proton).unwrap();
+        std::fs::write(
+            proton.join("toolmanifest.vdf"),
+            "\"manifest\"\n{\n  \"version\" \"2\"\n  \"commandline\" \"/proton %verb%\"\n  \"require_tool_appid\" \"1628350\"\n}\n",
+        )
+        .unwrap();
+        let libs = vec![steam.clone(), sd.clone()];
+        // not installed anywhere -> none
+        assert_eq!(find_runtime(&proton, &libs), None);
+        // installed on the SD card under its appmanifest's installdir
+        let rt = sd.join("steamapps/common/SteamLinuxRuntime_sniper");
+        std::fs::create_dir_all(&rt).unwrap();
+        std::fs::write(rt.join("_v2-entry-point"), "").unwrap();
+        std::fs::write(
+            sd.join("steamapps/appmanifest_1628350.acf"),
+            "\"AppState\"\n{\n\t\"appid\"\t\t\"1628350\"\n\t\"installdir\"\t\t\"SteamLinuxRuntime_sniper\"\n}\n",
+        )
+        .unwrap();
+        assert_eq!(find_runtime(&proton, &libs), Some(rt.join("_v2-entry-point")));
+        // no manifest info: fall back to folder name
+        std::fs::remove_file(sd.join("steamapps/appmanifest_1628350.acf")).unwrap();
+        assert_eq!(find_runtime(&proton, &libs), Some(rt.join("_v2-entry-point")));
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
     /// End-to-end against a fake Steam: fake Proton + runtime scripts that act
     /// like the real ones (run "setup.exe", which "installs" into /DIR=).
     /// MODE in the setup file controls the fake installer's behavior.
@@ -558,6 +725,13 @@ printf 'setup silent=%s dir=%s\n' "$silent" "$dir" >> {log}
 echo "wine err:module:something on stderr" >&2
 echo "installer stdout line"
 if [ "$MODE" = hang ]; then sleep 30; fi
+if [ $silent = 1 ] && [ "$MODE" = deadlock ]; then
+  mkdir -p "$dir" && echo part > "$dir/data.bin"
+  while :; do echo '0198:err:sync:RtlpWaitForCriticalSection section 00150078 wait timed out' >&2; sleep 0.2; done
+fi
+if [ $silent = 1 ] && [ "$MODE" = quiet_hang ]; then
+  mkdir -p "$dir" && echo part > "$dir/data.bin"; while :; do sleep 0.2; done
+fi
 if [ "$MODE" = silent_noop ] && [ $silent = 1 ]; then exit 0; fi
 if [ "$MODE" = fail ]; then exit 5; fi
 mkdir -p "$dir/bin" && echo game > "$dir/bin/Game.exe" && echo u > "$dir/unins000.exe"
@@ -626,6 +800,32 @@ exit 0
         let e = install(&setup, &home.join("Games/slow"), &ilog, &c2, &mut |_| {}).unwrap_err();
         assert!(e.contains("cancelled") && started.elapsed() < Duration::from_secs(10), "{e}");
         assert!(std::fs::read_to_string(&log).unwrap().contains("wineserver -k"));
+
+        // 4b. silent installer hangs (Wine deadlock, or just silence) -> the
+        //     watchdog stops it and the installer window is shown instead
+        let quick = Watchdog {
+            measure_every: Duration::from_millis(200),
+            stall_after: Duration::from_secs(3),
+            deadlock_after: Duration::from_secs(1),
+        };
+        for (mode, why) in [("deadlock", "Wine reports a deadlock"), ("quiet_hang", "no new data")] {
+            make_setup(mode);
+            std::fs::remove_file(&log).unwrap();
+            let t = home.join(format!("Games/{mode}"));
+            let started = std::time::Instant::now();
+            install_with(&setup, &t, &ilog, &quick, &cancel, &mut |_| {}).expect(mode);
+            assert!(started.elapsed() < Duration::from_secs(20), "{mode} took {:?}", started.elapsed());
+            let calls = std::fs::read_to_string(&log).unwrap();
+            assert!(calls.contains("setup silent=1") && calls.contains("setup silent=0"), "{calls}");
+            assert!(calls.contains("wineserver -k"), "{calls}");
+            let text = std::fs::read_to_string(&ilog).unwrap();
+            assert!(text.contains("stuck") && text.contains(why), "{mode}:\n{text}");
+            assert!(text.contains("Limit installer to 2 GB"), "{text}");
+            assert!(t.join("bin/Game.exe").is_file());
+        }
+        // a deadlock right away isn't "stuck" until deadlock_after has passed
+        // with no data; a slow but growing install must never be killed
+        assert!(quick.deadlock_after < quick.stall_after);
 
         // 5. inside the Flatpak: same thing through flatpak-spawn --host
         let fakebin = home.join("fakebin");
