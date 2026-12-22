@@ -8,10 +8,13 @@
 //! Inside the Flatpak the installer runs on the host (via `flatpak-spawn --host`),
 //! where Steam, Proton and the Steam Linux Runtime live.
 
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 use tracing::{info, warn};
+
+use crate::install_log::{dir_size, human_size, tail};
 
 /// Only one installer at a time (they share a Proton prefix and are heavy).
 pub static INSTALL_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
@@ -140,7 +143,7 @@ fn installer_prefix() -> PathBuf {
     home().join(".local/share/fit-launcher/proton-installer")
 }
 
-fn silent_args(install_dir: &Path) -> Vec<String> {
+fn silent_args(install_dir: &Path, setup_log: &Path) -> Vec<String> {
     vec![
         "/VERYSILENT".into(),
         "/SP-".into(),
@@ -148,17 +151,48 @@ fn silent_args(install_dir: &Path) -> Vec<String> {
         "/NORESTART".into(),
         "/NOCANCEL".into(),
         format!("/DIR={}", wine_path(install_dir)),
+        format!("/LOG={}", wine_path(setup_log)),
     ]
 }
 
+/// The installer's own (Inno Setup) log, next to ours: `<slug>-setup.log`.
+fn setup_log_for(log: &Path) -> PathBuf {
+    let stem = log.file_stem().unwrap_or_default().to_string_lossy();
+    log.with_file_name(format!("{stem}-setup.log"))
+}
+
+/// Append a timestamped line to the install log.
+fn note(log: &Path, msg: &str) {
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(log) {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        let (h, m, sec) = ((now / 3600) % 24, (now / 60) % 60, now % 60);
+        let _ = writeln!(f, "[{h:02}:{m:02}:{sec:02} UTC] {msg}");
+    }
+}
+
+fn fmt_elapsed(t: Duration) -> String {
+    let s = t.as_secs();
+    format!("{}m {:02}s", s / 60, s % 60)
+}
+
 /// The full host command for running `setup` through Proton.
-fn build_command(px: &ProtonSetup, setup: &Path, args: &[String], install_dir: &Path) -> Command {
+fn build_command(
+    px: &ProtonSetup,
+    setup: &Path,
+    args: &[String],
+    install_dir: &Path,
+    log: &Path,
+) -> Result<Command, String> {
     let prefix = installer_prefix();
     let setup_dir = setup.parent().unwrap_or(Path::new("/"));
     let mounts = format!(
-        "{}:{}",
+        "{}:{}:{}",
         setup_dir.display(),
-        install_dir.parent().unwrap_or(install_dir).display()
+        install_dir.parent().unwrap_or(install_dir).display(),
+        log.parent().unwrap_or(log).display()
     );
     let env: Vec<(String, String)> = vec![
         ("STEAM_COMPAT_DATA_PATH".into(), prefix.display().to_string()),
@@ -168,6 +202,9 @@ fn build_command(px: &ProtonSetup, setup: &Path, args: &[String], install_dir: &
         ("STEAM_COMPAT_MOUNTS".into(), mounts),
         ("SteamAppId".into(), "0".into()),
         ("SteamGameId".into(), "0".into()),
+        // Wine errors only: enough to see why an installer died, without the
+        // gigabytes PROTON_LOG would write for a big game
+        ("WINEDEBUG".into(), "-all,err+all".into()),
     ];
 
     let mut program: Vec<String> = Vec::new();
@@ -198,8 +235,16 @@ fn build_command(px: &ProtonSetup, setup: &Path, args: &[String], install_dir: &
         c.args(&program[1..]).current_dir(setup_dir).envs(env);
         c
     };
-    cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped());
-    cmd
+    // Everything Proton/Wine prints goes straight into the install log, so it
+    // can be read while the installer runs.
+    let out = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(log)
+        .map_err(|e| format!("Couldn't open install log {}: {e}", log.display()))?;
+    let err = out.try_clone().map_err(|e| e.to_string())?;
+    cmd.stdin(Stdio::null()).stdout(Stdio::from(out)).stderr(Stdio::from(err));
+    Ok(cmd)
 }
 
 /// Stop the installer's Wine processes (used on cancel).
@@ -246,41 +291,44 @@ pub fn dir_has_exe(dir: &Path) -> bool {
     walk(dir, 0)
 }
 
+/// What `install` reports while an installer runs.
+pub struct Progress<'a> {
+    pub phase: &'a str,
+    pub elapsed: Duration,
+    /// Size of the install folder so far.
+    pub unpacked: u64,
+    /// How long the install folder has not grown (only when it is a while).
+    pub idle: Option<Duration>,
+}
+
 /// Run one installer pass and wait. Returns the exit code.
 fn run_pass(
     px: &ProtonSetup,
     setup: &Path,
     args: &[String],
     install_dir: &Path,
+    log: &Path,
+    phase: &str,
     cancel: &tokio_util::sync::CancellationToken,
-    tick: &mut dyn FnMut(Duration),
+    tick: &mut dyn FnMut(&Progress),
 ) -> Result<i32, String> {
-    let mut cmd = build_command(px, setup, args, install_dir);
+    let mut cmd = build_command(px, setup, args, install_dir, log)?;
     info!("proton: running {cmd:?}");
+    note(log, &format!("{phase}: running {cmd:?}"));
     let mut child = cmd
         .spawn()
         .map_err(|e| format!("Couldn't start Proton: {e}"))?;
-    let stderr = child.stderr.take();
-    let log = std::thread::spawn(move || {
-        use std::io::{BufRead, BufReader};
-        let mut tail: Vec<String> = Vec::new();
-        if let Some(s) = stderr {
-            for line in BufReader::new(s).lines().map_while(Result::ok) {
-                tail.push(line);
-                if tail.len() > 30 {
-                    tail.remove(0);
-                }
-            }
-        }
-        tail
-    });
 
     let started = Instant::now();
+    let mut last_measure: Option<Instant> = None;
+    let mut last_note = Instant::now();
+    let (mut size, mut grew_at, mut grew_size) = (0u64, Instant::now(), 0u64);
     let status = loop {
         if cancel.is_cancelled() {
             let _ = child.kill();
             kill_prefix(px);
             let _ = child.wait();
+            note(log, "Cancelled; installer stopped.");
             return Err("Installation was cancelled".into());
         }
         match child.try_wait() {
@@ -289,12 +337,49 @@ fn run_pass(
             Err(e) => return Err(format!("Lost track of the installer: {e}")),
         }
         std::thread::sleep(Duration::from_millis(500));
-        tick(started.elapsed());
+
+        // Walking a big game folder isn't free: measure every 10s.
+        if last_measure.is_none_or(|t| t.elapsed() >= Duration::from_secs(10)) {
+            last_measure = Some(Instant::now());
+            size = dir_size(install_dir);
+            if size != grew_size {
+                grew_size = size;
+                grew_at = Instant::now();
+            }
+        }
+        let idle = grew_at.elapsed();
+        if last_note.elapsed() >= Duration::from_secs(30) {
+            last_note = Instant::now();
+            note(log, &format!(
+                "{phase}: {} in game folder after {}{}",
+                human_size(size),
+                fmt_elapsed(started.elapsed()),
+                if idle >= Duration::from_secs(120) {
+                    format!(" (no new data for {})", fmt_elapsed(idle))
+                } else {
+                    String::new()
+                }
+            ));
+        }
+        tick(&Progress {
+            phase,
+            elapsed: started.elapsed(),
+            unpacked: size,
+            idle: (idle >= Duration::from_secs(300)).then_some(idle),
+        });
     };
-    let tail = log.join().unwrap_or_default();
     let code = status.code().unwrap_or(-1);
+    let size = dir_size(install_dir);
+    note(log, &format!(
+        "{phase}: installer exited with code {code} after {}; {} in game folder",
+        fmt_elapsed(started.elapsed()),
+        human_size(size)
+    ));
     if code != 0 {
-        warn!("proton: installer exited {code}; last output:\n{}", tail.join("\n"));
+        warn!(
+            "proton: installer exited {code}; last output:\n{}",
+            tail(log, 30).unwrap_or_default()
+        );
     }
     Ok(code)
 }
@@ -302,11 +387,14 @@ fn run_pass(
 /// Install `setup` into `install_dir` with Proton: silently first; if that
 /// doesn't produce a game, once more with the installer's window shown
 /// (folder already filled in) so it can be finished by hand.
+///
+/// Progress goes to `log` (plus the installer's own `<log stem>-setup.log`).
 pub fn install(
     setup: &Path,
     install_dir: &Path,
+    log: &Path,
     cancel: &tokio_util::sync::CancellationToken,
-    tick: &mut dyn FnMut(&str, Duration),
+    tick: &mut dyn FnMut(&Progress),
 ) -> Result<(), String> {
     let px = find_proton().ok_or(
         "Proton isn't installed. In Steam, install \"Proton Experimental\" \
@@ -314,27 +402,64 @@ pub fn install(
     )?;
     std::fs::create_dir_all(installer_prefix()).map_err(|e| e.to_string())?;
     std::fs::create_dir_all(install_dir).map_err(|e| e.to_string())?;
+    if let Some(dir) = log.parent() {
+        std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    }
+    // fresh log per install attempt
+    let setup_log = setup_log_for(log);
+    let _ = std::fs::remove_file(log);
+    let _ = std::fs::remove_file(&setup_log);
+    note(log, &format!("Installer: {}", setup.display()));
+    note(log, &format!("Installing to: {}", install_dir.display()));
+    note(log, &format!("Proton: {}", px.proton_dir.display()));
+    note(log, &format!("Installer's own log: {}", setup_log.display()));
 
-    let code = run_pass(&px, setup, &silent_args(install_dir), install_dir, cancel, &mut |t| {
-        tick("Installing with Proton", t)
-    })?;
+    let code = run_pass(
+        &px,
+        setup,
+        &silent_args(install_dir, &setup_log),
+        install_dir,
+        log,
+        "Installing with Proton",
+        cancel,
+        tick,
+    )?;
     if code == 0 && dir_has_exe(install_dir) {
+        note(log, "Done: game installed.");
         return Ok(());
     }
     warn!("proton: silent install gave exit {code}, game present: {}", dir_has_exe(install_dir));
+    note(log, &format!(
+        "Silent install didn't produce a game (exit code {code}). Showing the installer window."
+    ));
 
     // Show the installer so it can be completed by hand, folder preset.
-    let interactive = vec!["/SP-".to_string(), format!("/DIR={}", wine_path(install_dir))];
-    let code = run_pass(&px, setup, &interactive, install_dir, cancel, &mut |t| {
-        tick("Finish the installer window to continue", t)
-    })?;
+    let interactive = vec![
+        "/SP-".to_string(),
+        format!("/DIR={}", wine_path(install_dir)),
+        format!("/LOG={}", wine_path(&setup_log)),
+    ];
+    let code = run_pass(
+        &px,
+        setup,
+        &interactive,
+        install_dir,
+        log,
+        "Finish the installer window to continue",
+        cancel,
+        tick,
+    )?;
     if dir_has_exe(install_dir) {
+        note(log, "Done: game installed.");
         Ok(())
     } else {
-        Err(format!(
-            "The installer finished (exit code {code}) but no game was found in {}",
+        let msg = format!(
+            "The installer finished (exit code {code}) but no game was found in {}. \
+             Details are in the install log.",
             install_dir.display()
-        ))
+        );
+        note(log, &msg);
+        Err(msg)
     }
 }
 
@@ -425,9 +550,13 @@ for a in "$@"; do
   case "$a" in
     /VERYSILENT) silent=1 ;;
     /DIR=*) dir=$(printf '%s' "${{a#/DIR=Z:}}" | tr '\\' '/') ;;
+    /LOG=*) slog=$(printf '%s' "${{a#/LOG=Z:}}" | tr '\\' '/') ;;
   esac
 done
 printf 'setup silent=%s dir=%s\n' "$silent" "$dir" >> {log}
+[ -n "$slog" ] && printf 'Inno log: extracting files\n' > "$slog"
+echo "wine err:module:something on stderr" >&2
+echo "installer stdout line"
 if [ "$MODE" = hang ]; then sleep 30; fi
 if [ "$MODE" = silent_noop ] && [ $silent = 1 ]; then exit 0; fi
 if [ "$MODE" = fail ]; then exit 5; fi
@@ -439,17 +568,18 @@ exit 0
         unsafe { std::env::set_var("HOME", &home) };
         let cancel = tokio_util::sync::CancellationToken::new();
         let phases = std::cell::RefCell::new(Vec::<String>::new());
-        let mut tick = |p: &str, _t: Duration| {
+        let mut tick = |p: &Progress| {
             let mut ph = phases.borrow_mut();
-            if ph.last().map(String::as_str) != Some(p) {
-                ph.push(p.to_string())
+            if ph.last().map(String::as_str) != Some(p.phase) {
+                ph.push(p.phase.to_string())
             }
         };
+        let ilog = home.join("logs/installs/game.log");
 
         // 1. silent install works first time
         make_setup("ok");
         let target = home.join("Games/elden-ring");
-        install(&setup, &target, &cancel, &mut tick).expect("silent install");
+        install(&setup, &target, &ilog, &cancel, &mut tick).expect("silent install");
         assert!(target.join("bin/Game.exe").is_file());
         let calls = std::fs::read_to_string(&log).unwrap();
         assert!(calls.contains("runtime --verb=waitforexitandrun --"), "{calls}");
@@ -457,20 +587,32 @@ exit 0
         assert!(calls.contains(&format!("PFX={}", home.join(".local/share/fit-launcher/proton-installer").display())), "{calls}");
         assert!(calls.contains(&format!("CLIENT={}", steam.display())), "{calls}");
         assert!(calls.contains(&format!("MOUNTS={}:{}", dl.display(), home.join("Games").display())), "{calls}");
+        // live logs: Proton/Wine output + our notes in the game's log, Inno's own log beside it
+        let text = std::fs::read_to_string(&ilog).unwrap();
+        for want in ["Installing to:", "installer stdout line", "on stderr", "exited with code 0", "Done: game installed."] {
+            assert!(text.contains(want), "missing {want:?} in:\n{text}");
+        }
+        let slog = home.join("logs/installs/game-setup.log");
+        assert_eq!(std::fs::read_to_string(&slog).unwrap(), "Inno log: extracting files\n");
+        let read = crate::install_log::tail(&ilog, 200).unwrap();
+        assert!(read.contains("installer stdout line"));
 
         // 2. silent run installs nothing -> installer window shown, then succeeds
         std::fs::remove_file(&log).unwrap();
         make_setup("silent_noop");
         let target2 = home.join("Games/hades");
-        install(&setup, &target2, &cancel, &mut tick).expect("interactive fallback");
+        install(&setup, &target2, &ilog, &cancel, &mut tick).expect("interactive fallback");
         let calls = std::fs::read_to_string(&log).unwrap();
         assert!(calls.contains("setup silent=1") && calls.contains("setup silent=0"), "{calls}");
         assert!(phases.borrow().iter().any(|p| p.contains("Finish the installer window")), "{phases:?}");
 
         // 3. installer fails both times -> clear error, nothing claimed installed
         make_setup("fail");
-        let e = install(&setup, &home.join("Games/broken"), &cancel, &mut tick).unwrap_err();
+        let e = install(&setup, &home.join("Games/broken"), &ilog, &cancel, &mut tick).unwrap_err();
         assert!(e.contains("no game was found"), "{e}");
+        let text = std::fs::read_to_string(&ilog).unwrap();
+        assert!(text.contains("Showing the installer window") && text.contains("exited with code 5"), "{text}");
+        assert!(!text.contains("hades"), "log starts fresh per install:\n{text}");
 
         // 4. cancel while running -> stops and kills the prefix's wineserver
         make_setup("hang");
@@ -481,7 +623,7 @@ exit 0
             c3.cancel();
         });
         let started = std::time::Instant::now();
-        let e = install(&setup, &home.join("Games/slow"), &c2, &mut |_, _| {}).unwrap_err();
+        let e = install(&setup, &home.join("Games/slow"), &ilog, &c2, &mut |_| {}).unwrap_err();
         assert!(e.contains("cancelled") && started.elapsed() < Duration::from_secs(10), "{e}");
         assert!(std::fs::read_to_string(&log).unwrap().contains("wineserver -k"));
 
@@ -506,7 +648,7 @@ exec "$@"
             std::env::set_var("FLATPAK_ID", "com.fitlauncher.carrotrub");
         }
         let target5 = home.join("Games/flatpak-game");
-        let r = install(&setup, &target5, &cancel, &mut tick);
+        let r = install(&setup, &target5, &ilog, &cancel, &mut tick);
         unsafe {
             std::env::set_var("PATH", old_path);
             std::env::remove_var("FLATPAK_ID");

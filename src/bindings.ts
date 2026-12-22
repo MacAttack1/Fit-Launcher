@@ -617,6 +617,17 @@ async magnetToFile(magnet: string) : Promise<Result<number[], TorrentApiError>> 
 async openDevtools() : Promise<void> {
     await TAURI_INVOKE("open_devtools");
 },
+/**
+ * Open the folder holding the install logs in the file manager.
+ */
+async openInstallLogs() : Promise<Result<null, CustomError>> {
+    try {
+    return { data: await TAURI_INVOKE("open_install_logs"), status: "ok" };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { error: e  as any, status: "error" };
+}
+},
 async openLogsDirectory() : Promise<Result<null, string>> {
     try {
     return { data: await TAURI_INVOKE("open_logs_directory"), status: "ok" };
@@ -635,6 +646,13 @@ async querySearchIndex(query: string) : Promise<Result<SearchResult[], ScrapingE
 },
 async quitApp() : Promise<void> {
     await TAURI_INVOKE("quit_app");
+},
+/**
+ * The live install log for `slug` (or the newest one): the last lines of
+ * Fit Launcher's log and of the installer's own log.
+ */
+async readInstallLog(slug: string | null) : Promise<InstallLog | null> {
+    return await TAURI_INVOKE("read_install_log", { slug });
 },
 /**
  * Re-download the whole catalog with full details (genres, sizes, covers),
@@ -979,6 +997,15 @@ export type GameCollection = { name: string; games_list: Game[] }
 export type GamehubSettings = { nsfw_censorship: boolean; auto_get_colors_popular_games: boolean; close_to_tray: boolean; game_page_allow_comments: boolean }
 export type General = { download_dir: string; concurrent_downloads?: number; folder_exclusion: boolean; folder_exclusion_cleanup: boolean }
 export type GlobalStat = { downloadSpeed: number; uploadSpeed: number; numActive: number; numWaiting: number; numStopped: number; numStoppedTotal: number }
+export type InstallLog = { game: string; path: string; 
+/**
+ * Our log: progress lines + Proton/Wine output.
+ */
+text: string; 
+/**
+ * The installer's own log (Inno Setup), if it wrote one.
+ */
+setup_text: string | null }
 export type InstallationError = { IOError: string } | "AdminModeError"
 export type InstallationInfo = { output_folder: string; download_folder: string; file_list: string[] }
 export type InstallationSettings = { auto_clean: boolean; auto_install: boolean; two_gb_limit: boolean; directx_install: boolean; microsoftcpp_install: boolean; 

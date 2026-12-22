@@ -1,7 +1,8 @@
 import { createSignal, onMount, onCleanup, For, Show, createMemo } from 'solid-js';
 import { listen, UnlistenFn } from '@tauri-apps/api/event';
 import { invoke } from '@tauri-apps/api/core';
-import { Package, Loader, X, CheckCircle2 } from 'lucide-solid';
+import { Package, Loader, X, CheckCircle2, FileText, FolderOpen } from 'lucide-solid';
+import { commands, type InstallLog } from '../../bindings';
 
 type QueueStatus = {
     queue: string[];
@@ -15,6 +16,40 @@ export default function InstallQueueStatus() {
     const [progress, setProgress] = createSignal(0);
     const [currentPhase, setCurrentPhase] = createSignal('');
     const [isInstalling, setIsInstalling] = createSignal(false);
+    // Live install log (SteamOS/Linux installs through Proton)
+    const [logSlug, setLogSlug] = createSignal<string | null>(null);
+    const [showLog, setShowLog] = createSignal(false);
+    const [log, setLog] = createSignal<InstallLog | null>(null);
+    let logBox: HTMLDivElement | undefined;
+
+    const refreshLog = async () => {
+        const slug = logSlug();
+        if (!slug) return;
+        try {
+            const l = await commands.readInstallLog(slug);
+            const stick = !logBox || logBox.scrollHeight - logBox.scrollTop - logBox.clientHeight < 40;
+            setLog(l);
+            if (stick && logBox) queueMicrotask(() => logBox && (logBox.scrollTop = logBox.scrollHeight));
+        } catch (e) {
+            console.error('Failed to read install log:', e);
+        }
+    };
+
+    const logTimer = setInterval(() => {
+        if (isOpen() && showLog()) refreshLog();
+    }, 3000);
+    onCleanup(() => clearInterval(logTimer));
+
+    const toggleLog = async () => {
+        const next = !showLog();
+        setShowLog(next);
+        if (next) await refreshLog();
+    };
+
+    const openLogFolder = async () => {
+        const r = await commands.openInstallLogs();
+        if (r.status === 'error') console.error(r.error);
+    };
 
     // Derived state (memos)
     const totalItems = createMemo(() => {
@@ -26,7 +61,8 @@ export default function InstallQueueStatus() {
         const s = status();
         return s.active !== null
             || (s.queue?.length ?? 0) > 0
-            || isInstalling();
+            || isInstalling()
+            || (currentPhase() === 'Error' && logSlug() !== null);
     });
 
     const formatSlug = (slug: string): string => {
@@ -64,6 +100,13 @@ export default function InstallQueueStatus() {
         unlisteners.push(
             await listen<number>('setup::progress::percent', (event) => {
                 setProgress(event.payload);
+            })
+        );
+
+        unlisteners.push(
+            await listen<string>('setup::progress::log', (event) => {
+                setLogSlug(event.payload);
+                setLog(null);
             })
         );
 
@@ -222,6 +265,48 @@ export default function InstallQueueStatus() {
                         </div>
                     </Show>
 
+                    {/* Install log */}
+                    <Show when={logSlug()}>
+                        <div>
+                            <div class="flex items-center gap-2">
+                                <button
+                                    class="flex items-center gap-2 px-3 py-1.5 rounded-lg text-xs font-semibold bg-secondary-20/30 hover:bg-secondary-20/50 text-text transition-colors"
+                                    onClick={toggleLog}
+                                >
+                                    <FileText size={14} />
+                                    {showLog() ? 'Hide install log' : 'Show install log'}
+                                </button>
+                                <button
+                                    class="flex items-center gap-2 px-3 py-1.5 rounded-lg text-xs font-semibold bg-secondary-20/30 hover:bg-secondary-20/50 text-text transition-colors"
+                                    onClick={openLogFolder}
+                                    title="Open the folder with all install logs"
+                                >
+                                    <FolderOpen size={14} />
+                                    Log folder
+                                </button>
+                            </div>
+                            <Show when={showLog()}>
+                                <div
+                                    ref={logBox}
+                                    class="mt-3 max-h-[45vh] overflow-auto rounded-lg bg-black/40 border border-secondary-20/30 p-3 font-mono text-[11px] leading-relaxed text-muted select-text"
+                                >
+                                    <Show when={log()} fallback={<p>No log yet…</p>}>
+                                        {(l) => (
+                                            <>
+                                                <pre class="whitespace-pre-wrap break-all">{l().text || '(empty)'}</pre>
+                                                <Show when={l().setup_text}>
+                                                    <p class="mt-3 mb-1 text-accent font-bold">Installer's own log</p>
+                                                    <pre class="whitespace-pre-wrap break-all">{l().setup_text}</pre>
+                                                </Show>
+                                                <p class="mt-3 text-[10px] opacity-60 break-all">{l().path}</p>
+                                            </>
+                                        )}
+                                    </Show>
+                                </div>
+                            </Show>
+                        </div>
+                    </Show>
+
                     {/* Install Queue */}
                     <Show when={(status().queue?.length ?? 0) > 0}>
                         <div>
@@ -260,7 +345,7 @@ export default function InstallQueueStatus() {
 
 
                     {/* Empty State */}
-                    <Show when={!status().active && !isInstalling() && (status().queue?.length ?? 0) === 0}>
+                    <Show when={!status().active && !isInstalling() && (status().queue?.length ?? 0) === 0 && currentPhase() !== 'Error'}>
                         <div class="flex flex-col items-center justify-center h-64 text-center">
                             <div class="p-4 rounded-full bg-accent/10 mb-4">
                                 <CheckCircle2 size={32} class="text-accent" />

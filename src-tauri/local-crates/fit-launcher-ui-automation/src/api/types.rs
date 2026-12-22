@@ -418,6 +418,11 @@ impl InstallationJob {
         let _ = app_handle.emit("setup::progress::title", &self.game.title);
         info!("Proton install: {} -> {}", setup_path.display(), install_path.display());
 
+        let log = crate::install_log::log_path(&slug);
+        info!("Install log: {}", log.display());
+        // lets the install queue show this game's live log
+        let _ = app_handle.emit("setup::progress::log", &slug);
+
         let (setup, target, cancel, app) = (
             setup_path.clone(),
             install_path.clone(),
@@ -425,16 +430,25 @@ impl InstallationJob {
             app_handle.clone(),
         );
         let result = tokio::task::spawn_blocking(move || {
+            use crate::install_log::human_size;
             let mut last = 0u64;
-            proton_install::install(&setup, &target, &cancel, &mut |phase, elapsed| {
-                let secs = elapsed.as_secs();
-                if secs >= last + 2 {
-                    last = secs;
-                    let _ = app.emit(
-                        "setup::progress::phase",
-                        format!("{phase}… {}m {:02}s", secs / 60, secs % 60),
-                    );
+            proton_install::install(&setup, &target, &log, &cancel, &mut |p| {
+                let secs = p.elapsed.as_secs();
+                if secs < last + 2 {
+                    return;
                 }
+                last = secs;
+                let mut text = format!("{}… {}m {:02}s", p.phase, secs / 60, secs % 60);
+                if p.unpacked > 0 {
+                    text.push_str(&format!(" · {} unpacked", human_size(p.unpacked)));
+                }
+                if let Some(idle) = p.idle {
+                    text.push_str(&format!(
+                        " · no new data for {} min, check the log",
+                        idle.as_secs() / 60
+                    ));
+                }
+                let _ = app.emit("setup::progress::phase", text);
             })
         })
         .await

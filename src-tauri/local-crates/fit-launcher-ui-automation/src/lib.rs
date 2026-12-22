@@ -11,6 +11,7 @@ pub mod extraction;
 #[cfg(windows)]
 pub mod defender;
 
+pub mod install_log;
 pub mod mighty_commands;
 #[cfg(target_os = "linux")]
 pub mod proton_install;

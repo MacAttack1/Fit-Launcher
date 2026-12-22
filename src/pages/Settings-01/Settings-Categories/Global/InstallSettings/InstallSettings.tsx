@@ -6,6 +6,8 @@ import LoadingPage from "../../../../LoadingPage-01/LoadingPage";
 import LabelCheckboxSettings from "../../Components/UI/LabelCheckbox/LabelCheckbox";
 import LabelButtonSettings from "../../Components/UI/LabelButton/LabelButton";
 import { fetchSteamArtwork } from "../../../../../helpers/steam";
+import { commands } from "../../../../../bindings";
+import { message } from "@tauri-apps/plugin-dialog";
 
 /**
  * Installation settings component.
@@ -48,6 +50,18 @@ export default function InstallSettingsPart(props: SettingsSectionProps<Installa
                     buttonLabel={fetchingArt() ? "Fetching..." : "Get artwork"}
                     disabled={fetchingArt()}
                     action={getArtwork}
+                />
+                <LabelButtonSettings
+                    text="Install logs"
+                    typeText="One log per game install (SteamOS): what the installer did, how much was unpacked, and any errors. The live log is also in the install queue."
+                    buttonLabel="Open folder"
+                    disabled={false}
+                    action={async () => {
+                        const r = await commands.openInstallLogs();
+                        if (r.status === "error") {
+                            await message(r.error.message, { title: "FitLauncher", kind: "error" });
+                        }
+                    }}
                 />
                 <LabelCheckboxSettings
                     text="Enable 2GB Limit for installation"

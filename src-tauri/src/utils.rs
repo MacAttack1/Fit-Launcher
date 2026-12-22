@@ -319,3 +319,40 @@ pub fn quit_app() {
 pub fn tray_available() -> bool {
     crate::bootstrap::tray::TRAY_AVAILABLE.load(std::sync::atomic::Ordering::Acquire)
 }
+
+/// The live install log for `slug` (or the newest one): the last lines of
+/// Fit Launcher's log and of the installer's own log.
+#[tauri::command]
+#[specta]
+pub async fn read_install_log(
+    slug: Option<String>,
+) -> Option<fit_launcher_ui_automation::install_log::InstallLog> {
+    tokio::task::spawn_blocking(move || {
+        fit_launcher_ui_automation::install_log::read(slug.as_deref(), 300)
+    })
+    .await
+    .ok()
+    .flatten()
+}
+
+/// Open the folder holding the install logs in the file manager.
+#[tauri::command]
+#[specta]
+pub fn open_install_logs() -> Result<(), CustomError> {
+    let dir = fit_launcher_ui_automation::install_log::log_dir();
+    std::fs::create_dir_all(&dir).map_err(|e| CustomError { message: e.to_string() })?;
+    let opener = if cfg!(windows) {
+        "explorer"
+    } else if cfg!(target_os = "macos") {
+        "open"
+    } else {
+        "xdg-open"
+    };
+    std::process::Command::new(opener)
+        .arg(&dir)
+        .spawn()
+        .map(|_| ())
+        .map_err(|e| CustomError {
+            message: format!("Couldn't open {}: {e}", dir.display()),
+        })
+}
