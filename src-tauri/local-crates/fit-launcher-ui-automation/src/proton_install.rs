@@ -314,6 +314,14 @@ fn kill_prefix(px: &ProtonSetup) {
     }
 }
 
+/// Stop any installer still running in our Proton prefix, e.g. one left
+/// behind when the app was closed or updated mid-install.
+pub fn stop_leftovers() {
+    if let Some(px) = find_proton() {
+        kill_prefix(&px);
+    }
+}
+
 pub fn dir_has_exe(dir: &Path) -> bool {
     fn walk(d: &Path, depth: u32) -> bool {
         if depth > 3 {
@@ -519,6 +527,8 @@ pub fn install_with(
     if let Some(dir) = log.parent() {
         std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     }
+    // An installer from an earlier session may still hold the prefix.
+    kill_prefix(&px);
     // fresh log per install attempt
     let setup_log = setup_log_for(log);
     let _ = std::fs::remove_file(log);

@@ -311,6 +311,19 @@ async dmAria2Status() : Promise<Result<Aria2StatusEvent, string>> {
     else return { error: e  as any, status: "error" };
 }
 },
+/**
+ * Stop the install of `download_id` (or every running install when `None`).
+ * Returns how many installs were told to stop. The install then ends as
+ * failed with "Installation was cancelled", so it can be retried.
+ */
+async dmCancelInstall(downloadId: string | null) : Promise<Result<number, InstallationError>> {
+    try {
+    return { data: await TAURI_INVOKE("dm_cancel_install", { downloadId }), status: "ok" };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { error: e  as any, status: "error" };
+}
+},
 async dmCleanJob(jobId: string, installationId: string) : Promise<Result<null, InstallationError>> {
     try {
     return { data: await TAURI_INVOKE("dm_clean_job", { installationId, jobId }), status: "ok" };

@@ -215,6 +215,36 @@ pub async fn dm_run_automate_setup_install(
     Ok(id)
 }
 
+/// Stop the install of `download_id` (or every running install when `None`).
+/// Returns how many installs were told to stop. The install then ends as
+/// failed with "Installation was cancelled", so it can be retried.
+#[tauri::command]
+#[specta]
+pub async fn dm_cancel_install(
+    state: tauri::State<'_, InstallationManager>,
+    download_id: Option<String>,
+) -> Result<u32, InstallationError> {
+    let wanted = download_id.as_deref().and_then(|d| Uuid::parse_str(d).ok());
+    let mut stopped = 0;
+    for job in state.list_jobs().await {
+        if wanted.is_none() || job.download_id == wanted {
+            info!("Stopping install of {}", job.game.title);
+            job.cancel_emitter.cancel();
+            stopped += 1;
+        }
+    }
+    // An installer left running by an earlier session (app closed or updated
+    // mid-install) isn't a job any more: stop it directly.
+    #[cfg(target_os = "linux")]
+    if stopped == 0 {
+        let _ = tokio::task::spawn_blocking(
+            fit_launcher_ui_automation::proton_install::stop_leftovers,
+        )
+        .await;
+    }
+    Ok(stopped)
+}
+
 #[tauri::command]
 #[specta]
 pub async fn dm_clean_job(

@@ -242,6 +242,24 @@ class InstallerService {
     emit("installer::state::changed", { jobId, state: "cleared" });
   }
 
+  /** Stop a running install. It then ends as failed ("cancelled") and can be retried. */
+  async stopInstall(job: Job): Promise<boolean> {
+    const res = await commands.dmCancelInstall(job.id);
+    if (res.status === "error") {
+      console.error("[Installer] Could not stop install:", res.error);
+      return false;
+    }
+    // Nothing tracked for this download (e.g. app restarted mid-install):
+    // leftovers were stopped, so drop the installing state here.
+    if (res.data === 0 && this.installingJobs.has(job.id)) {
+      this.installingJobs.delete(job.id);
+      this.pendingJobs.delete(job.id);
+      this.failedInstalls.add(job.id);
+      emit("installer::state::changed", { jobId: job.id, state: "failed", error: "Installation was stopped" });
+    }
+    return true;
+  }
+
   async retryInstall(job: Job): Promise<void> {
     this.clearFailedState(job.id);
     this.installedGames.delete(job.id);

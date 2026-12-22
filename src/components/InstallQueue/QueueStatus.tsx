@@ -1,7 +1,8 @@
 import { createSignal, onMount, onCleanup, For, Show, createMemo } from 'solid-js';
 import { listen, UnlistenFn } from '@tauri-apps/api/event';
 import { invoke } from '@tauri-apps/api/core';
-import { Package, Loader, X, CheckCircle2, FileText, FolderOpen } from 'lucide-solid';
+import { Package, Loader, X, CheckCircle2, FileText, FolderOpen, CircleStop } from 'lucide-solid';
+import { confirm } from '@tauri-apps/plugin-dialog';
 import { commands, type InstallLog } from '../../bindings';
 
 type QueueStatus = {
@@ -46,6 +47,26 @@ export default function InstallQueueStatus() {
         if (next) await refreshLog();
     };
 
+    const [stopping, setStopping] = createSignal(false);
+    const stopInstall = async () => {
+        const ok = await confirm('Stop the current install? You can retry it from the Downloads page.', {
+            title: 'Fit Launcher', kind: 'warning', okLabel: 'Stop install', cancelLabel: 'Keep installing',
+        });
+        if (!ok) return;
+        setStopping(true);
+        const r = await commands.dmCancelInstall(null);
+        if (r.status === 'error') {
+            setStopping(false);
+            console.error(r.error);
+        } else if (r.data === 0) {
+            // nothing tracked (left over from before a restart): it was stopped directly
+            setStopping(false);
+            setIsInstalling(false);
+            setCurrentPhase('Stopped');
+            fetchStatus();
+        }
+    };
+
     const openLogFolder = async () => {
         const r = await commands.openInstallLogs();
         if (r.status === 'error') console.error(r.error);
@@ -62,7 +83,7 @@ export default function InstallQueueStatus() {
         return s.active !== null
             || (s.queue?.length ?? 0) > 0
             || isInstalling()
-            || (currentPhase() === 'Error' && logSlug() !== null);
+            || ((currentPhase() === 'Error' || currentPhase() === 'Stopped') && logSlug() !== null);
     });
 
     const formatSlug = (slug: string): string => {
@@ -90,6 +111,7 @@ export default function InstallQueueStatus() {
         // Listen to installation events
         unlisteners.push(
             await listen<{ id: string; success: boolean }>('setup::hook::started', () => {
+                setStopping(false);
                 setIsInstalling(true);
                 setProgress(0);
                 setCurrentPhase('Starting');
@@ -126,9 +148,10 @@ export default function InstallQueueStatus() {
         );
 
         unlisteners.push(
-            await listen<string>('setup::progress::error', () => {
+            await listen<string>('setup::progress::error', (event) => {
                 setIsInstalling(false);
-                setCurrentPhase('Error');
+                setCurrentPhase(stopping() || /cancel/i.test(event.payload) ? 'Stopped' : 'Error');
+                setStopping(false);
                 fetchStatus();
             })
         );
@@ -253,6 +276,16 @@ export default function InstallQueueStatus() {
                                         <p class="text-xs text-muted">
                                             {currentPhase() || 'Running installer...'}
                                         </p>
+                                        <Show when={isInstalling()}>
+                                            <button
+                                                class="mt-2 flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-semibold border border-amber-400/40 text-amber-300 hover:bg-amber-500/10 transition-colors disabled:opacity-50"
+                                                onClick={stopInstall}
+                                                disabled={stopping()}
+                                            >
+                                                <CircleStop size={13} />
+                                                {stopping() ? 'Stopping…' : 'Stop install'}
+                                            </button>
+                                        </Show>
                                         <div class="mt-3 h-1.5 bg-secondary-20/30 rounded-full overflow-hidden">
                                             <div
                                                 class="h-full bg-gradient-to-r from-accent to-primary rounded-full transition-all duration-300"
@@ -345,7 +378,7 @@ export default function InstallQueueStatus() {
 
 
                     {/* Empty State */}
-                    <Show when={!status().active && !isInstalling() && (status().queue?.length ?? 0) === 0 && currentPhase() !== 'Error'}>
+                    <Show when={!status().active && !isInstalling() && (status().queue?.length ?? 0) === 0 && currentPhase() !== 'Error' && currentPhase() !== 'Stopped'}>
                         <div class="flex flex-col items-center justify-center h-64 text-center">
                             <div class="p-4 rounded-full bg-accent/10 mb-4">
                                 <CheckCircle2 size={32} class="text-accent" />

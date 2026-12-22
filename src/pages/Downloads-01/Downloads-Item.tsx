@@ -1,5 +1,6 @@
 import { Component, createMemo, createSignal, Show, onMount, onCleanup, Accessor, createEffect } from "solid-js";
-import { HardDrive, ArrowDown, ArrowUp, ChevronUp, ChevronDown, Folder, Pause, Play, Settings, Trash2, RefreshCw, AlertTriangle } from "lucide-solid";
+import { HardDrive, ArrowDown, ArrowUp, ChevronUp, ChevronDown, Folder, Pause, Play, Settings, Trash2, RefreshCw, AlertTriangle, CircleStop } from "lucide-solid";
+import { confirm } from "@tauri-apps/plugin-dialog";
 import { InstallationApi } from "../../api/installation/api";
 import { installerService } from "../../api/installer/api";
 import { listen } from "@tauri-apps/api/event";
@@ -20,6 +21,7 @@ const DownloadItem: Component<{ item: Accessor<Job>; refreshDownloads?: () => Pr
     const [fileStore, setFileStore] = createStore<Record<string, File>>({});
     const [installState, setInstallState] = createSignal<"idle" | "installing" | "failed" | "success">("idle");
     const [installError, setInstallError] = createSignal<string | null>(null);
+    const [stopping, setStopping] = createSignal(false);
     const { notify } = useToast();
 
     onMount(() => {
@@ -60,6 +62,7 @@ const DownloadItem: Component<{ item: Accessor<Job>; refreshDownloads?: () => Pr
         listen<{ jobId: string; state: string; error?: string }>("installer::state::changed", (event) => {
             if (event.payload.jobId === props.item().id) {
                 const state = event.payload.state;
+                if (state !== "installing") setStopping(false);
                 if (state === "installing") {
                     setInstallState("installing");
                     setInstallError(null);
@@ -94,8 +97,9 @@ const DownloadItem: Component<{ item: Accessor<Job>; refreshDownloads?: () => Pr
         waiting: { label: "Resume", icon: <Play class="size-4" /> },
         error: { label: "Resume", icon: <Play class="size-4" /> },
         removed: { label: "Resume", icon: <Play class="size-4" /> },
-        installing: { label: "Installing", icon: <Settings class="size-4 animate-spin" /> },
-        install_failed: { label: "Retry", icon: <RefreshCw class="size-4" /> },
+        installing: { label: "Stop install", icon: <CircleStop class="size-4" /> },
+        stopping: { label: "Stopping…", icon: <CircleStop class="size-4 animate-pulse" /> },
+        install_failed: { label: "Retry install", icon: <RefreshCw class="size-4" /> },
     };
     const currentAction = createMemo(() => {
         const state = props.item().state;
@@ -104,7 +108,7 @@ const DownloadItem: Component<{ item: Accessor<Job>; refreshDownloads?: () => Pr
 
         // Check installer state first
         if (instState === "installing") {
-            return actionMap.installing;
+            return stopping() ? actionMap.stopping : actionMap.installing;
         }
         if (instState === "failed") {
             return actionMap.install_failed;
@@ -130,10 +134,8 @@ const DownloadItem: Component<{ item: Accessor<Job>; refreshDownloads?: () => Pr
         try {
             // Handle installer states first
             if (instState === "installing") {
-                notify(
-                    "Installation is in progress. Please wait.",
-                    { type: "info", role: "alert", duration: 3000 }
-                );
+                if (stopping()) return;
+                await stopInstall();
                 return;
             }
 
@@ -195,7 +197,24 @@ const DownloadItem: Component<{ item: Accessor<Job>; refreshDownloads?: () => Pr
 
 
 
+    async function stopInstall(): Promise<boolean> {
+        const ok = await confirm(
+            `Stop installing ${props.item().game.title}? You can retry the install afterwards.`,
+            { title: "Fit Launcher", kind: "warning", okLabel: "Stop install", cancelLabel: "Keep installing" },
+        );
+        if (!ok) return false;
+        setStopping(true);
+        const stopped = await installerService.stopInstall(props.item());
+        if (!stopped) {
+            setStopping(false);
+            notify("Couldn't stop the install. See the install log.", { type: "error", role: "alert", duration: 5000 });
+        }
+        return stopped;
+    }
+
     async function removeDownload() {
+        // Deleting a download that is installing: stop the installer first.
+        if (installState() === "installing" && !(await stopInstall())) return;
         try {
             await DM.remove(props.item().id);
             await DM.saveNow();
@@ -335,7 +354,11 @@ const DownloadItem: Component<{ item: Accessor<Job>; refreshDownloads?: () => Pr
                                 onClick={toggleAction}
                                 label={currentAction().label}
                                 icon={currentAction().icon}
-                                class={installState() === "failed" ? "min-w-26 !border-red-400/50 !text-red-400 hover:!bg-red-500/10" : "min-w-26"}
+                                class={installState() === "failed"
+                                    ? "min-w-26 !border-red-400/50 !text-red-400 hover:!bg-red-500/10"
+                                    : installState() === "installing"
+                                        ? "min-w-26 !border-amber-400/50 !text-amber-300 hover:!bg-amber-500/10"
+                                        : "min-w-26"}
                             />
 
 
