@@ -457,6 +457,7 @@ impl InstallationJob {
             self.cancel_emitter.clone(),
             app_handle.clone(),
         );
+        let download_id = self.download_id;
         let result = tokio::task::spawn_blocking(move || {
             use crate::install_log::human_size;
             let mut last = 0u64;
@@ -466,6 +467,17 @@ impl InstallationJob {
                     return;
                 }
                 last = secs;
+                // Structured progress for the install's card in Downloads.
+                let _ = app.emit(
+                    "setup::progress::status",
+                    serde_json::json!({
+                        "download_id": download_id,
+                        "phase": p.phase,
+                        "elapsed_secs": secs,
+                        "unpacked_bytes": p.unpacked,
+                        "stalled_secs": p.idle.map(|d| d.as_secs()),
+                    }),
+                );
                 let mut text = format!("{}… {}m {:02}s", p.phase, secs / 60, secs % 60);
                 if p.unpacked > 0 {
                     text.push_str(&format!(" · {} unpacked", human_size(p.unpacked)));

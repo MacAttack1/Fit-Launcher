@@ -5,6 +5,7 @@ import { commands, ExclusionCleanupPolicy, Game, Job, Result } from "../../bindi
 import { listen, emit } from "@tauri-apps/api/event";
 import { LibraryApi } from "../library/api";
 import { handleInstallerError } from "../../helpers/installer-error";
+import { clearInstallProgress, FolderInstalls, startInstallProgress } from "../../stores/installProgress";
 
 /**
  * Event-driven installer service using WinEvents hooks.
@@ -18,8 +19,6 @@ class InstallerService {
   private failedInstalls = new Set<string>();
   private installingJobs = new Set<string>();
   private lastErrors = new Map<string, string>();
-  /** Installs started from a folder (not a download), by tracking id. */
-  private folderInstalls = new Map<string, Game>();
   private folderErrors = new Map<string, string>();
   private folderHookIds = new Map<string, string>();
 
@@ -46,10 +45,11 @@ class InstallerService {
   start() {
     if (this.started) return;
     this.started = true;
+    startInstallProgress();
 
     listen("setup::hook::started", (event) => {
       const payload = event.payload as { id: string; download_id?: string };
-      if (payload.download_id && this.folderInstalls.has(payload.download_id)) {
+      if (payload.download_id && FolderInstalls.get(payload.download_id)) {
         this.folderHookIds.set(payload.id, payload.download_id);
         return;
       }
@@ -99,7 +99,7 @@ class InstallerService {
         download_path?: string;
       };
 
-      if (payload.download_id && this.folderInstalls.has(payload.download_id)) {
+      if (payload.download_id && FolderInstalls.get(payload.download_id)) {
         await this.finishFolderInstall(payload.download_id, payload);
         return;
       }
@@ -210,37 +210,59 @@ class InstallerService {
     tracking: string,
     payload: { id: string; success: boolean; install_path?: string; download_path?: string },
   ) {
-    const game = this.folderInstalls.get(tracking)!;
-    this.folderInstalls.delete(tracking);
+    const entry = FolderInstalls.get(tracking);
     this.folderHookIds.delete(payload.id);
     const error = this.folderErrors.get(tracking);
     this.folderErrors.delete(tracking);
+    clearInstallProgress(tracking);
+    if (!entry) return;
     if (payload.success) {
+      FolderInstalls.update(tracking, { state: "done", error: undefined, installPath: payload.install_path });
       try {
-        await this.registerInstalledGame(game, payload.install_path, payload.download_path ?? "");
+        await this.registerInstalledGame(entry.game, payload.install_path, payload.download_path ?? "");
       } catch (err) {
         console.error("[Installer] Error in success handler:", err);
       }
-      await message(`${game.title} is installed.`, { title: "Fit Launcher", kind: "info" });
-    } else if (!error || !/cancel/i.test(error)) {
-      await message(
-        `${game.title} didn't install${error ? `:\n\n${error}` : "."}\n\nYou can try again with Install from folder. On SteamOS the install log is in the install queue.`,
-        { title: "Fit Launcher", kind: "error" },
-      );
+    } else {
+      const stopped = !!error && /cancel/i.test(error);
+      FolderInstalls.update(tracking, {
+        state: stopped ? "stopped" : "failed",
+        error: stopped ? undefined : (error ?? "The installer didn't finish"),
+      });
     }
   }
 
-  /** Install a game from a folder that already holds its setup.exe (left in place afterwards). */
+  /**
+   * Install a game from a folder that already holds its setup.exe (left in
+   * place afterwards). It gets its own card in Downloads.
+   */
   async installFromFolder(game: Game, folder: string): Promise<boolean> {
     const tracking = crypto.randomUUID();
-    this.folderInstalls.set(tracking, game);
+    FolderInstalls.add({ tracking, game, folder, state: "installing" });
     const res = await commands.dmInstallFromFolder(game, folder, tracking);
     if (res.status === "error") {
-      this.folderInstalls.delete(tracking);
-      await handleInstallerError(res.error);
+      const e = res.error as unknown as Record<string, string>;
+      FolderInstalls.update(tracking, { state: "failed", error: Object.values(e)[0] ?? String(res.error) });
       return false;
     }
     return true;
+  }
+
+  /** Run a folder install again (replaces its card). */
+  async retryFolderInstall(tracking: string): Promise<boolean> {
+    const entry = FolderInstalls.get(tracking);
+    if (!entry) return false;
+    FolderInstalls.remove(tracking);
+    return this.installFromFolder(entry.game, entry.folder);
+  }
+
+  async stopFolderInstall(tracking: string): Promise<void> {
+    const res = await commands.dmCancelInstall(tracking);
+    // nothing running under this id any more (e.g. after a restart)
+    if (res.status === "ok" && res.data === 0) {
+      FolderInstalls.update(tracking, { state: "stopped" });
+      clearInstallProgress(tracking);
+    }
   }
 
   // Add an installed game to Steam as a non-Steam shortcut (never blocks the install flow)

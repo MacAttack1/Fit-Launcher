@@ -11,6 +11,7 @@ import DownloadFiles from "./Download-Files";
 import { AggregatedStatus, File, Job } from "../../bindings";
 import { DM } from "../../api/manager/api";
 import { createStore, reconcile } from "solid-js/store";
+import { formatElapsed, installPercent, installProgress } from "../../stores/installProgress";
 import { useToast } from "solid-notifications";
 
 const installationApi = new InstallationApi();
@@ -245,7 +246,13 @@ const DownloadItem: Component<{ item: Accessor<Job>; refreshDownloads?: () => Pr
 
     const completedLength = () => jobStatus()?.completed_length ?? 0;
 
+    // While installing (SteamOS): progress of the unpack, not the download.
+    const unpack = () => (installState() === "installing" ? installProgress(props.item().id) : undefined);
+    const unpackPct = () => installPercent(props.item().game, unpack());
+
     const progressPercentage = () => {
+        const up = unpackPct();
+        if (installState() === "installing" && up != null) return up.toFixed(1);
         if (props.item().state === "complete") return "100.0";
         if (props.item().source === "Torrent") return (jobStatus()?.progress_percentage ?? 0).toFixed(1);
         const total = ddlTotalSize();
@@ -327,7 +334,11 @@ const DownloadItem: Component<{ item: Accessor<Job>; refreshDownloads?: () => Pr
                                             </Show>
                                         </span>
                                     ) : installState() === "installing" ? (
-                                        <span class="text-accent">Installing...</span>
+                                        <span class="text-accent normal-case">
+                                            {unpack()
+                                                ? `Installing · ${formatBytes(unpack()!.unpackedBytes)} unpacked · ${formatElapsed(unpack()!.elapsedSecs)}${unpack()!.stalledSecs ? ` · no new data for ${Math.floor(unpack()!.stalledSecs! / 60)} min` : ""}`
+                                                : "Installing..."}
+                                        </span>
                                     ) : props.item().state === "complete" ? (
                                         "Completed"
                                     ) : props.item().state === "active" ? "Downloading" : props.item().state}

@@ -11,6 +11,8 @@ import { DownloadsStore } from "../../stores/download";
 import { ManagerStatusStore } from "../../stores/managerStatus";
 import { rememberScroll } from "../../services/scrollMemory";
 import { installFromFolderAuto } from "../../helpers/install-from-folder";
+import { FolderInstalls } from "../../stores/installProgress";
+import FolderInstallItem from "./Folder-Install-Item";
 
 type FilterType = DownloadSource | "All" | "Active";
 const [activeFilter, setActiveFilter] = createSignal<FilterType>("All");
@@ -162,6 +164,13 @@ const DownloadPage: Component = () => {
             </div>
 
             <div class="max-w-[1800px] mx-auto">
+                <Show when={FolderInstalls.list().length > 0}>
+                    <div class="grid grid-cols-1 gap-3 mb-3">
+                        <For each={FolderInstalls.list()}>
+                            {(f) => <FolderInstallItem item={() => FolderInstalls.get(f.tracking) ?? f} />}
+                        </For>
+                    </div>
+                </Show>
                 <DownloadList
                     items={filteredItems}
                     refreshDownloads={async () => {
@@ -170,7 +179,7 @@ const DownloadPage: Component = () => {
                         // */
                     }}
                 />
-                <Show when={!filteredItems().length}>
+                <Show when={!filteredItems().length && !FolderInstalls.list().length}>
                     <div class="flex flex-col items-center py-16 text-center">
                         <CloudDownload class="size-10 text-muted mb-4" strokeWidth={1.5} />
                         <Show when={jobs().length} fallback={
