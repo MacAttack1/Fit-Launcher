@@ -15,6 +15,9 @@ finish-args:
   # Download folders, installed games and Steam's shortcuts/artwork
   # (~/.local/share/Steam, ~/.steam) all live under home.
   - --filesystem=home
+  # SD cards and USB drives (SteamOS mounts them under /run/media), so games
+  # can be downloaded and installed there.
+  - --filesystem=/run/media
   - --talk-name=org.freedesktop.Notifications
   # Debrid API keys go in the system keyring (KDE Wallet / GNOME Keyring)
   - --talk-name=org.freedesktop.secrets

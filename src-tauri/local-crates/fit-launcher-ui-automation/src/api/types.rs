@@ -101,7 +101,18 @@ impl InstallationJob {
         result.ok().and_then(|res| res.ok()).and_then(|path| path)
     }
 
-    pub fn setup_executable_path(&self) -> PathBuf {
+/// Where games go: the "Default install folder" setting, or else next to the
+    /// download folder. Each game gets its own `<folder>/<slug>` inside.
+    pub fn install_root(&self) -> PathBuf {
+        let custom = fit_launcher_config::commands::get_installation_settings().install_folder;
+        let custom = custom.trim();
+        if !custom.is_empty() {
+            return PathBuf::from(custom);
+        }
+        self.path.parent().unwrap_or(&self.path).to_path_buf()
+    }
+
+        pub fn setup_executable_path(&self) -> PathBuf {
         self.setup_override
             .clone()
             .or_else(|| find_setup_in(&self.path))
@@ -136,7 +147,7 @@ impl InstallationJob {
             // Install path: user's install folder (parent of download folder) + game slug
             // Download folder is UUID to avoid unicode issues, but install folder uses slug
             let slug = extract_slug(&self.game.href);
-            let install_folder = self.path.parent().unwrap_or(&self.path);
+            let install_folder = self.install_root();
             let install_path = install_folder.join(&slug).to_string_lossy().to_string();
 
             info!("Install path: {}", install_path);
@@ -434,7 +445,7 @@ impl InstallationJob {
         }
         // Same layout as Windows: <install folder>/<slug>
         let slug = extract_slug(&self.game.href);
-        let install_folder = self.path.parent().unwrap_or(&self.path);
+        let install_folder = self.install_root();
         let install_path = install_folder.join(&slug);
         let job_id = id.to_string();
 

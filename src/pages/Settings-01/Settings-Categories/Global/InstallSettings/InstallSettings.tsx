@@ -1,4 +1,5 @@
-import { Show, createSignal } from "solid-js";
+import { Show, createEffect, createSignal } from "solid-js";
+import LabelPathInputSettings from "../../Components/UI/LabelPathInput/LabelPathInput";
 import { SettingsSectionProps } from "../../../../../types/settings/types";
 import { InstallationSettings } from "../../../../../bindings";
 import PageGroup from "../../Components/PageGroup";
@@ -23,9 +24,36 @@ export default function InstallSettingsPart(props: SettingsSectionProps<Installa
             setFetchingArt(false);
         }
     };
+    // Default install folder ("" = next to the download)
+    const [installDir, setInstallDir] = createSignal("");
+    const [installDirValid, setInstallDirValid] = createSignal(true);
+    let synced = false;
+    createEffect(() => {
+        const s = props.settings?.();
+        if (s && !synced) {
+            synced = true;
+            setInstallDir(s.install_folder ?? "");
+        }
+    });
+
     return (
         <Show when={props.settings} fallback={<LoadingPage />}>
             <PageGroup title="Installation Settings">
+                <LabelPathInputSettings
+                    text="Default install folder"
+                    typeText="Games install here, each in its own folder (the installer gets it as the install path). Leave empty to install next to the download."
+                    value={installDir()}
+                    placeholder="Next to the download folder"
+                    isDirectory={true}
+                    isValidPath={installDir() === "" || installDirValid()}
+                    onPathChange={(newPath, isValid) => {
+                        setInstallDir(newPath);
+                        setInstallDirValid(isValid);
+                        if (isValid || newPath.trim() === "") {
+                            props.handleTextCheckChange?.("installation_settings.install_folder", newPath.trim());
+                        }
+                    }}
+                />
                 <LabelCheckboxSettings
                     text="Enable Auto-Install"
                     typeText="Will install the game directly after downloading"

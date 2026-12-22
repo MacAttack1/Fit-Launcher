@@ -242,6 +242,7 @@ function GlobalSettingsPage(props: { settingsPart: GlobalSettingsPart }): JSX.El
             <InstallSettingsPart
               settings={() => globalSettings()!.installation_settings}
               handleSwitchCheckChange={handleSwitchCheckChange}
+              handleTextCheckChange={handleTextCheckChange}
               isDirty={isDirty}
               savePulse={savePulse}
             />

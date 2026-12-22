@@ -14,6 +14,10 @@ pub struct InstallationSettings {
     /// Add each game to Steam as a non-Steam shortcut once it's installed.
     #[serde(default = "default_true")]
     pub add_to_steam: bool,
+    /// Folder games are installed into (each in its own subfolder). Empty:
+    /// next to the download folder.
+    #[serde(default)]
+    pub install_folder: String,
 }
 
 fn default_true() -> bool {
@@ -29,6 +33,7 @@ impl Default for InstallationSettings {
             directx_install: true,
             microsoftcpp_install: true,
             add_to_steam: true,
+            install_folder: String::new(),
         }
     }
 }

@@ -1058,7 +1058,12 @@ export type InstallationSettings = { auto_clean: boolean; auto_install: boolean;
 /**
  * Add each game to Steam as a non-Steam shortcut once it's installed.
  */
-add_to_steam?: boolean }
+add_to_steam?: boolean; 
+/**
+ * Folder games are installed into (each in its own subfolder). Empty:
+ * next to the download folder.
+ */
+install_folder?: string }
 export type Job = { id: string; metadata: JobMetadata; game: Game; job_path: string; source: DownloadSource; gids: string[]; ddl: DdlJob | null; torrent: TorrentJob | null; state: DownloadState; status: AggregatedStatus | null }
 export type JobMetadata = { game_title: string; target_path: string; created_at: string; updated_at: string }
 export type JsonValue = null | boolean | number | string | JsonValue[] | Partial<{ [key in string]: JsonValue }>
