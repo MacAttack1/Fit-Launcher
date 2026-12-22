@@ -1,5 +1,5 @@
 import { Component, createMemo, createSignal, For, Show } from "solid-js";
-import { CloudDownload, Trash2, ArrowDown, ArrowUp, Activity, AlertTriangle, WifiOff, RefreshCw, X } from "lucide-solid";
+import { CloudDownload, FolderInput, Trash2, ArrowDown, ArrowUp, Activity, AlertTriangle, WifiOff, RefreshCw, X } from "lucide-solid";
 import Button from "../../components/UI/Button/Button";
 import { useNavigate } from "@solidjs/router";
 import InstallQueueStatus from "../../components/InstallQueue/QueueStatus";
@@ -10,6 +10,7 @@ import { DownloadSource } from "../../bindings";
 import { DownloadsStore } from "../../stores/download";
 import { ManagerStatusStore } from "../../stores/managerStatus";
 import { rememberScroll } from "../../services/scrollMemory";
+import { installFromFolderAuto } from "../../helpers/install-from-folder";
 
 type FilterType = DownloadSource | "All" | "Active";
 const [activeFilter, setActiveFilter] = createSignal<FilterType>("All");
@@ -146,6 +147,8 @@ const DownloadPage: Component = () => {
                             )}
                         </For>
                     </div>
+                    <Button variant="quiet" size="sm" label="Install from folder" icon={<FolderInput size={15} />}
+                        class="my-1 ml-auto text-text/70 hover:!text-text" onClick={() => void installFromFolderAuto()} />
                     <Show when={jobs().length > 0}>
                         <Button variant="quiet" size="sm" label="Delete all downloads" icon={<Trash2 size={15} />}
                             class="my-1 text-text/70 hover:!text-error" onClick={deleteAllDownloads} disabled={!filteredItems().length} />

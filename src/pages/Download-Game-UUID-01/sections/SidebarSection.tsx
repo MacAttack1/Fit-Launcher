@@ -2,7 +2,8 @@ import { Accessor, For, JSX, Match, Show, Switch } from "solid-js"
 import { DownloadedGame } from "../../../bindings";
 import { extractMainTitle } from "../../../helpers/format";
 import Button from "../../../components/UI/Button/Button";
-import { Globe, Magnet, Play, Zap } from "lucide-solid";
+import { FolderInput, Globe, Magnet, Play, Zap } from "lucide-solid";
+import { installGameFromFolder } from "../../../helpers/install-from-folder";
 import { useNavigate } from "@solidjs/router";
 import { DownloadType } from "../../../types/popup";
 import createDownloadPopup from "../../../Pop-Ups/Download-PopUp/Download-PopUp";
@@ -38,6 +39,14 @@ export const SidebarSection = (props: SidebarSectionProps) => {
             downloadType,
             onFinish: () => navigate("/downloads-page")
         });
+    };
+
+    const handleInstallFromFolder = async () => {
+        const g = props.game();
+        if (!g) return;
+        if (await installGameFromFolder(api.downloadedGameToGame(g))) {
+            navigate("/downloads-page");
+        }
     };
 
     const handleStartGame = (path: string) => {
@@ -119,6 +128,15 @@ export const SidebarSection = (props: SidebarSectionProps) => {
                                 variant="bordered"
                             />
                         </div>
+
+                        {/* Already downloaded: install from its folder */}
+                        <Button
+                            icon={<FolderInput class="w-4 h-4" />}
+                            label="Install from folder"
+                            onClick={handleInstallFromFolder}
+                            class="w-full"
+                            variant="glass"
+                        />
                     </div>
                 </Match>
 

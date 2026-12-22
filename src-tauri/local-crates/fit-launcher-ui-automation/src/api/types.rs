@@ -19,6 +19,34 @@ pub fn find_setup_in(folder: &Path) -> Option<PathBuf> {
         .find(|path| path.is_file())
 }
 
+/// The installer in a folder the user picked: the folder itself, or one
+/// level down (a torrent's own folder inside the download folder).
+pub fn find_setup_near(folder: &Path) -> Option<PathBuf> {
+    if let Some(p) = find_setup_in(folder) {
+        return Some(p);
+    }
+    let mut subdirs: Vec<PathBuf> = std::fs::read_dir(folder)
+        .ok()?
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.is_dir())
+        .collect();
+    subdirs.sort();
+    subdirs.iter().find_map(|d| find_setup_in(d))
+}
+
+/// The game name an Inno Setup installer was built with ("AppName").
+pub fn installer_app_name(setup: &Path) -> Option<String> {
+    let file = std::fs::File::open(setup).ok()?;
+    let inno = inno::Inno::new(file)
+        .inspect_err(|e| error!("failed to read installer {setup:?}: {e}"))
+        .ok()?;
+    inno.header
+        .app_name()
+        .map(|n| n.trim().to_string())
+        .filter(|n| !n.is_empty())
+}
+
 #[derive(Clone)]
 pub struct InstallationJob {
     pub id: Uuid,
@@ -513,5 +541,27 @@ impl InstallationJob {
                 Err(e) => Err(InstallationError::IOError(e.to_string())),
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod folder_tests {
+    use super::*;
+
+    #[test]
+    fn finds_setup_in_or_below_picked_folder() {
+        let d = std::env::temp_dir().join(format!("fl-pick-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let inner = d.join("Forza Horizon 6 [FitGirl Repack]");
+        std::fs::create_dir_all(&inner).unwrap();
+        std::fs::create_dir_all(d.join("MD5")).unwrap();
+        assert_eq!(find_setup_near(&d), None);
+        std::fs::write(inner.join("setup.exe"), b"MZ").unwrap();
+        assert_eq!(find_setup_near(&d), Some(inner.join("setup.exe")));
+        std::fs::write(d.join("setup.exe"), b"MZ").unwrap();
+        assert_eq!(find_setup_near(&d), Some(d.join("setup.exe")));
+        // not an installer we can read: no name, no panic
+        assert_eq!(installer_app_name(&d.join("setup.exe")), None);
+        let _ = std::fs::remove_dir_all(&d);
     }
 }

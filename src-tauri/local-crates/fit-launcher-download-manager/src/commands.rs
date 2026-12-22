@@ -7,7 +7,7 @@ use fit_launcher_ui_automation::{
     InstallationError,
     api::{
         InstallationManager,
-        types::{SETUP_EXECUTABLE_NAMES, find_setup_in},
+        types::{SETUP_EXECUTABLE_NAMES, find_setup_in, find_setup_near, installer_app_name},
     },
     errors::ExtractError,
     extract_archive,
@@ -212,6 +212,72 @@ pub async fn dm_run_automate_setup_install(
         });
     });
 
+    Ok(id)
+}
+
+/// What's in a folder the user picked to install from.
+#[derive(Debug, Clone, serde::Serialize, specta::Type)]
+pub struct InstallFolderInfo {
+    pub setup_path: String,
+    /// The game name stored in the installer, when it can be read.
+    pub app_name: Option<String>,
+}
+
+fn setup_in_folder(folder: &str) -> Result<PathBuf, InstallationError> {
+    let dir = PathBuf::from(folder);
+    if !dir.is_dir() {
+        return Err(InstallationError::IOError(format!("Folder not found: {folder}")));
+    }
+    find_setup_near(&dir).ok_or_else(|| {
+        InstallationError::IOError(format!(
+            "No setup.exe in {folder}. Pick the folder that holds the game's setup.exe and .bin files."
+        ))
+    })
+}
+
+/// Look at a folder before installing from it: where its setup.exe is and
+/// which game the installer says it is.
+#[tauri::command]
+#[specta]
+pub async fn inspect_install_folder(folder: String) -> Result<InstallFolderInfo, InstallationError> {
+    let setup = setup_in_folder(&folder)?;
+    let s = setup.clone();
+    let app_name = tokio::task::spawn_blocking(move || installer_app_name(&s))
+        .await
+        .ok()
+        .flatten();
+    Ok(InstallFolderInfo {
+        setup_path: setup.display().to_string(),
+        app_name,
+    })
+}
+
+/// Install `game` from an already downloaded folder (one no longer in the
+/// download list). The folder is left alone afterwards. `tracking_id` lets the
+/// frontend recognise this install's events.
+#[tauri::command]
+#[specta]
+pub async fn dm_install_from_folder(
+    state: tauri::State<'_, InstallationManager>,
+    app_handle: tauri::AppHandle,
+    game: Game,
+    folder: String,
+    tracking_id: String,
+) -> Result<Uuid, InstallationError> {
+    let setup = setup_in_folder(&folder)?;
+    info!("Installing {} from folder {}", game.title, setup.display());
+    let tracking = Uuid::parse_str(&tracking_id).ok();
+    // The game goes next to the picked folder, like a normal download:
+    // <picked folder's parent>/<game slug>
+    let id = state
+        .create_job(game, PathBuf::from(&folder), tracking, Some(setup))
+        .await;
+    let manager = state.inner().clone();
+    tokio::task::spawn_blocking(move || {
+        tokio::runtime::Handle::current().block_on(async move {
+            manager.start_job(id, app_handle).await;
+        });
+    });
     Ok(id)
 }
 

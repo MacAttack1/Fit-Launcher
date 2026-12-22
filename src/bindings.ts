@@ -340,6 +340,19 @@ async dmExtractAndInstall(job: Job, autoClean: boolean) : Promise<Result<string,
     else return { error: e  as any, status: "error" };
 }
 },
+/**
+ * Install `game` from an already downloaded folder (one no longer in the
+ * download list). The folder is left alone afterwards. `tracking_id` lets the
+ * frontend recognise this install's events.
+ */
+async dmInstallFromFolder(game: Game, folder: string, trackingId: string) : Promise<Result<string, InstallationError>> {
+    try {
+    return { data: await TAURI_INVOKE("dm_install_from_folder", { folder, game, trackingId }), status: "ok" };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { error: e  as any, status: "error" };
+}
+},
 async dmLoadFromDisk() : Promise<Result<null, string>> {
     try {
     return { data: await TAURI_INVOKE("dm_load_from_disk"), status: "ok" };
@@ -603,6 +616,18 @@ async importCookies(cookies: Cookies) : Promise<Result<null, string>> {
 async importCookiesFile(jsonPath: string) : Promise<Result<null, string>> {
     try {
     return { data: await TAURI_INVOKE("import_cookies_file", { jsonPath }), status: "ok" };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { error: e  as any, status: "error" };
+}
+},
+/**
+ * Look at a folder before installing from it: where its setup.exe is and
+ * which game the installer says it is.
+ */
+async inspectInstallFolder(folder: string) : Promise<Result<InstallFolderInfo, InstallationError>> {
+    try {
+    return { data: await TAURI_INVOKE("inspect_install_folder", { folder }), status: "ok" };
 } catch (e) {
     if(e instanceof Error) throw e;
     else return { error: e  as any, status: "error" };
@@ -1010,6 +1035,14 @@ export type GameCollection = { name: string; games_list: Game[] }
 export type GamehubSettings = { nsfw_censorship: boolean; auto_get_colors_popular_games: boolean; close_to_tray: boolean; game_page_allow_comments: boolean }
 export type General = { download_dir: string; concurrent_downloads?: number; folder_exclusion: boolean; folder_exclusion_cleanup: boolean }
 export type GlobalStat = { downloadSpeed: number; uploadSpeed: number; numActive: number; numWaiting: number; numStopped: number; numStoppedTotal: number }
+/**
+ * What's in a folder the user picked to install from.
+ */
+export type InstallFolderInfo = { setup_path: string; 
+/**
+ * The game name stored in the installer, when it can be read.
+ */
+app_name: string | null }
 export type InstallLog = { game: string; path: string; 
 /**
  * Our log: progress lines + Proton/Wine output.
